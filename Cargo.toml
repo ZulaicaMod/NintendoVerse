@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/emu-core", "crates/nes-core", "crates/emu-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[profile.dev]
+opt-level = 1      # los emuladores en debug puro van muy lentos
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

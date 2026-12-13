@@ -1,0 +1,36 @@
+name: Ejecutables
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: linux }
+          - { os: windows-latest, name: windows }
+          - { os: macos-latest, name: macos }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Tests
+        run: cargo test --workspace
+      - name: Compilar
+        run: cargo build --release -p emu-app
+      - name: Empaquetar
+        shell: bash
+        run: |
+          mkdir dist
+          cp target/release/nintendo-emu* dist/ 2>/dev/null || true
+          rm -f dist/*.d dist/*.pdb
+          mkdir -p dist/roms
+          cp README.md dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nintendo-emu-${{ matrix.name }}
+          path: dist

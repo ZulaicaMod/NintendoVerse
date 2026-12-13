@@ -1,0 +1,6 @@
+[package]
+name = "emu-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
