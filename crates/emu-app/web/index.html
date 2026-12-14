@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Nintendo Emu</title>
+<title>NintendoVerse</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23e60012'/%3E%3Ctext x='32' y='45' font-size='38' font-weight='900' text-anchor='middle' fill='white' font-family='Arial'%3ENV%3C/text%3E%3C/svg%3E">
 <style>
   * { box-sizing: border-box; margin: 0; }
   html, body { height: 100%; }
@@ -21,25 +22,96 @@
   .screen { display: none; height: 100%; flex-direction: column; }
   .screen.active { display: flex; }
 
-  /* ---- Ruleta ---- */
-  #home { align-items: center; padding: 28px 16px 20px; }
-  h1 { font-size: 1.1rem; letter-spacing: .35em; text-transform: uppercase; color: #ffffffb0; font-weight: 600; }
-  #stage { flex: 1; width: 100%; perspective: 1200px; position: relative; min-height: 340px; }
-  #ring { position: absolute; inset: 0; transform-style: preserve-3d; }
-  .card { position: absolute; left: 50%; top: 50%; width: 240px; height: 320px; margin: -160px 0 0 -120px;
-          border-radius: 22px; overflow: hidden; cursor: pointer; transition: transform .45s ease, opacity .45s ease, filter .45s;
-          box-shadow: 0 20px 50px #0009, inset 0 0 0 2px #ffffff30; display: flex; align-items: center; justify-content: center; }
-  .card.active { box-shadow: 0 25px 70px #000c, 0 0 0 3px #fff, 0 0 40px #ffffff40; }
-  .card .short { font-size: 4rem; font-weight: 900; letter-spacing: -.03em; text-shadow: 0 4px 18px #0008; }
-  .card .cover { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-  .card.has-cover .short { display: none; }
-  .card .badge { position: absolute; bottom: 14px; left: 0; right: 0; text-align: center; font-size: .75rem;
-                 letter-spacing: .12em; text-transform: uppercase; text-shadow: 0 2px 8px #000a; }
-  #info { text-align: center; min-height: 92px; }
-  #c-name { font-size: 1.5rem; font-weight: 700; }
-  #c-tag { color: #ffffff90; margin-top: 4px; }
-  #hint { color: #ffffff60; font-size: .85rem; margin: 10px 0; text-align: center; }
-  #home-actions { display: flex; gap: 10px; }
+  /* ---- Pantalla principal ---- */
+  #home { padding: 0; }
+  #topbar { display: flex; align-items: center; justify-content: space-between; padding: 16px clamp(16px, 4vw, 56px) 4px; }
+  #brand { display: flex; align-items: center; min-height: 44px; }
+  #brand-logo { height: 44px; display: none; }
+  #brand.has-logo #brand-logo { display: block; }
+  #brand.has-logo #brand-text { display: none; }
+  #brand-text { font-size: 1.75rem; font-weight: 800; letter-spacing: -.02em; }
+  #brand-text b { color: #e60012; font-weight: 900; }
+
+  #home-main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+               gap: 22px; padding: 8px clamp(16px, 4vw, 56px) 12px; }
+  #mosaic-pane, #info-pane { min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+  .pane-title { color: #ffffff90; font-size: .78rem; letter-spacing: .14em; text-transform: uppercase; }
+
+  /* mosaico de juegos (izquierda) */
+  #mosaic { flex: 1; min-height: 0; overflow-y: auto; display: grid; gap: 8px; align-content: start;
+            grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); grid-auto-rows: 108px; grid-auto-flow: dense;
+            scrollbar-width: thin; padding-bottom: 6px; }
+  .tile { position: relative; border-radius: 12px; overflow: hidden; cursor: pointer; background: #ffffff10;
+          box-shadow: inset 0 0 0 1px #ffffff18; transition: transform .2s; }
+  .tile:hover { transform: scale(1.03); z-index: 2; }
+  .tile.big { grid-column: span 2; grid-row: span 2; }
+  .tile.wide { grid-column: span 2; }
+  .tile.tall { grid-row: span 2; }
+  .tile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .tile .cap { position: absolute; left: 0; right: 0; bottom: 0; padding: 20px 8px 6px; font-size: .74rem; font-weight: 600;
+               background: linear-gradient(transparent, #000c); overflow-wrap: anywhere; }
+  .tile.nocover { display: flex; align-items: center; justify-content: center; text-align: center; padding: 10px;
+                  font-weight: 700; font-size: .85rem; line-height: 1.2; overflow-wrap: anywhere; }
+  .tile.nocover small { position: absolute; bottom: 6px; left: 8px; font-weight: 500; opacity: .7; font-size: .68rem; }
+  .tile.ghost { border: 2px dashed #ffffff30; background: transparent; box-shadow: none; color: #ffffff70; display: flex;
+                align-items: center; justify-content: center; text-align: center; padding: 12px; cursor: default;
+                font-size: .85rem; line-height: 1.4; }
+  .tile.ghost:hover { transform: none; }
+  .tile.ghost.soon { color: #f5a623; border-color: #f5a62399; font-weight: 800; letter-spacing: .12em; font-size: 1.1rem; }
+  .tile.more { display: flex; align-items: center; justify-content: center; font-size: 1.3rem; font-weight: 800; }
+
+  /* información de la consola (derecha) */
+  #info-pane { border-radius: 20px; padding: 20px 24px; overflow-y: auto; scrollbar-width: thin;
+               background: linear-gradient(150deg, var(--tint, #333), #14141f 70%); box-shadow: inset 0 0 0 1px #ffffff1c; }
+  #i-head { display: flex; align-items: center; gap: 14px; }
+  #i-logo { width: 92px; height: 60px; flex: none; display: flex; align-items: center; justify-content: center; }
+  #i-logo img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  #i-logo.txt { font-weight: 900; font-size: 1.8rem; }
+  #i-name { font-size: 1.4rem; font-weight: 800; line-height: 1.15; }
+  #i-sub { color: #ffffff90; font-size: .85rem; margin-top: 2px; }
+  .state { display: inline-block; font-size: .78rem; font-weight: 800; letter-spacing: .14em; padding: 5px 12px; border-radius: 99px; }
+  .state.ok { background: #1fa35b; }
+  .state.soon { background: #f5a623; color: #201400; animation: pulse 1.8s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .65; } }
+  #i-desc { line-height: 1.5; color: #ffffffc8; }
+  #i-specs { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: .88rem; }
+  #i-specs dt { color: #ffffff80; }
+  #i-specs dd { margin: 0; overflow-wrap: anywhere; }
+  #i-feats { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { font-size: .75rem; padding: 4px 10px; border-radius: 99px; background: #ffffff18; }
+  #i-actions { margin-top: auto; display: flex; gap: 10px; padding-top: 6px; }
+  button:disabled { opacity: .6; cursor: not-allowed; }
+
+  /* ruleta 2D horizontal: los paneles se salen de la pantalla */
+  #wheel { position: relative; height: clamp(170px, 27vh, 250px); overflow: hidden; flex: none; user-select: none; touch-action: pan-y; }
+  #track { position: absolute; inset: 0; --cw: clamp(230px, 25vw, 380px); }
+  .pcard { position: absolute; left: 50%; top: 50%; width: var(--cw); height: calc(var(--cw) * .58);
+           margin-left: calc(var(--cw) / -2); margin-top: calc(var(--cw) * -.29); border-radius: 22px; overflow: hidden;
+           cursor: pointer; display: flex; flex-direction: column;
+           transition: transform .5s cubic-bezier(.3, .7, .2, 1), opacity .5s, filter .5s;
+           box-shadow: 0 16px 40px #0009, inset 0 0 0 2px #ffffff26; }
+  .pcard.active { box-shadow: 0 20px 55px #000c, 0 0 0 3px #fff, 0 0 40px #ffffff35; }
+  .pcard .logo { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 14px 18px 4px; }
+  .pcard .logo img { max-width: 78%; max-height: 100%; object-fit: contain; filter: drop-shadow(0 4px 10px #0007); }
+  .pcard .short { font-size: clamp(2.2rem, 4vw, 3.4rem); font-weight: 900; letter-spacing: -.03em; text-shadow: 0 4px 18px #0008; }
+  .pcard .logo.has-logo .short { display: none; }
+  .pcard .pname { padding: 4px 14px 12px; text-align: center; font-weight: 700; font-size: clamp(.8rem, 1.2vw, 1rem);
+                  text-shadow: 0 2px 8px #000a; line-height: 1.15; }
+  .pcard .chip-state { position: absolute; top: 10px; right: 10px; font-size: .68rem; font-weight: 800; letter-spacing: .12em;
+                       padding: 4px 10px; border-radius: 99px; }
+  .pcard .chip-state.ok { background: #1fa35bdd; }
+  .pcard .chip-state.soon { background: #f5a623; color: #201400; }
+  .nav { position: absolute; top: 50%; transform: translateY(-50%); z-index: 30; width: 46px; height: 46px; border-radius: 50%;
+         padding: 0; font-size: 1.6rem; line-height: 1; background: #000a; }
+  #prev { left: 12px; }
+  #next { right: 12px; }
+  #hint { color: #ffffff60; font-size: .8rem; text-align: center; padding: 2px 12px 12px; }
+
+  @media (max-width: 860px) {
+    #home-main { grid-template-columns: 1fr; overflow-y: auto; }
+    #info-pane { order: -1; overflow: visible; }
+    #mosaic { flex: none; max-height: 240px; }
+  }
 
   /* ---- Biblioteca ---- */
   #library, #player { padding: 18px clamp(14px, 4vw, 48px); gap: 14px; }
@@ -96,14 +168,40 @@
 <body>
 
 <section id="home" class="screen active">
-  <h1>Nintendo Emu</h1>
-  <div id="stage"><div id="ring"></div></div>
-  <div id="info"><div id="c-name"></div><div id="c-tag"></div></div>
-  <div id="hint">← → para girar · Enter para entrar · o arrastra una ROM/ISO aquí para agregarla</div>
-  <div id="home-actions">
+  <header id="topbar">
+    <div id="brand">
+      <img id="brand-logo" src="/covers/nintendoverse.png" alt="NintendoVerse"
+           onload="this.parentElement.classList.add('has-logo')" onerror="this.remove()">
+      <span id="brand-text">Nintendo<b>Verse</b></span>
+    </div>
     <button id="home-add">＋ Agregar ROM / ISO</button>
-    <button class="primary" id="home-enter">Entrar</button>
+  </header>
+
+  <main id="home-main">
+    <section id="mosaic-pane">
+      <div class="pane-title" id="mosaic-title">Juegos</div>
+      <div id="mosaic"></div>
+    </section>
+    <aside id="info-pane">
+      <div class="pane-title">Información de la consola</div>
+      <div id="i-head">
+        <div id="i-logo"></div>
+        <div><div id="i-name"></div><div id="i-sub"></div></div>
+      </div>
+      <div><span id="i-state" class="state"></span></div>
+      <p id="i-desc"></p>
+      <dl id="i-specs"></dl>
+      <div id="i-feats"></div>
+      <div id="i-actions"><button class="primary" id="home-enter">Entrar</button></div>
+    </aside>
+  </main>
+
+  <div id="wheel">
+    <button class="nav" id="prev" aria-label="Anterior">‹</button>
+    <div id="track"></div>
+    <button class="nav" id="next" aria-label="Siguiente">›</button>
   </div>
+  <div id="hint">← → para girar · Enter para entrar · arrastra ROMs o ISOs a la ventana para agregarlas</div>
 </section>
 
 <section id="library" class="screen">
@@ -254,46 +352,171 @@ $('#set-close').onclick = closeSettings;
 $('#settings').onclick = e => { if (e.target.id === 'settings') closeSettings(); };
 $('#p-set').onclick = openSettings;
 
-/* ================= Ruleta ================= */
-function renderCarousel() {
-  const ring = $('#ring'); ring.innerHTML = '';
+/* ================= Pantalla principal ================= */
+let moved = false, lastMosaicSig = '', mosaicReq = 0, infoSig = '';
+
+function buildWheel() {
+  const track = $('#track'); track.innerHTML = '';
   consoles.forEach((c, i) => {
-    const d = document.createElement('div');
     const [c1, c2] = COLORS[c.id] || ['#555', '#222'];
-    d.className = 'card';
+    const d = document.createElement('div');
+    d.className = 'pcard';
     d.style.background = `linear-gradient(145deg, ${c1}, ${c2})`;
-    d.innerHTML = `<img class="cover" src="/covers/${c.id}.png" alt="" onload="this.parentElement.classList.add('has-cover')" onerror="this.remove()">
-                   <div class="short">${esc(c.short)}</div>
-                   <div class="badge">${c.available ? 'Disponible' : 'Próximamente'}</div>`;
-    d.onclick = () => (i === idx ? enter() : (idx = i, layout()));
-    ring.appendChild(d);
+    d.innerHTML = `<div class="logo"><div class="short">${esc(c.short)}</div></div>
+      <div class="pname">${esc(c.name)}</div>
+      <div class="chip-state ${c.available ? 'ok' : 'soon'}">${c.available ? 'DISPONIBLE' : 'PRÓXIMAMENTE'}</div>`;
+    if (c.logo) {
+      const logo = d.querySelector('.logo'), im = new Image();
+      im.alt = ''; im.onload = () => logo.classList.add('has-logo');
+      logo.appendChild(im); im.src = c.logo;
+    }
+    d.onclick = () => { if (moved) return; i === idx ? enter() : setIdx(i); };
+    track.appendChild(d);
   });
   layout();
 }
 
 function layout() {
-  const n = consoles.length;
-  document.querySelectorAll('.card').forEach((d, i) => {
+  const n = consoles.length, cards = [...document.querySelectorAll('.pcard')];
+  if (!n || !cards.length) return;
+  const spacing = cards[0].offsetWidth + 26;
+  cards.forEach((d, i) => {
     let o = (((i - idx) % n) + n) % n; if (o > n / 2) o -= n;
     const a = Math.abs(o);
-    d.style.transform = `translateX(${o * 210}px) translateZ(${-a * 140}px) rotateY(${-o * 30}deg) scale(${1 - a * 0.06})`;
-    d.style.opacity = a > 2 ? 0 : 1 - a * 0.28;
+    const jump = d._o === undefined || Math.abs(o - d._o) > n / 2; // primera vez o vuelta por el otro extremo
+    if (jump) d.style.transition = 'none';
+    d.style.transform = `translateX(${o * spacing}px) scale(${o === 0 ? 1 : 0.88})`;
+    d.style.opacity = a > 3 ? 0 : o === 0 ? 1 : 0.62;
     d.style.zIndex = 10 - a;
-    d.style.pointerEvents = a > 2 ? 'none' : 'auto';
-    d.style.filter = consoles[i].available ? '' : 'grayscale(.85) brightness(.7)';
+    d.style.filter = consoles[i].available ? '' : 'saturate(.55) brightness(.85)';
     d.classList.toggle('active', o === 0);
+    if (jump) { void d.offsetWidth; d.style.transition = ''; }
+    d._o = o;
   });
-  const c = consoles[idx];
-  $('#c-name').textContent = c.name;
-  $('#c-tag').textContent = c.tagline + (c.available ? '' : ' · aún sin emulador');
 }
 
-function rotate(d) { idx = (idx + d + consoles.length) % consoles.length; layout(); }
+function setIdx(i) {
+  idx = (i + consoles.length) % consoles.length;
+  layout(); renderInfo(consoles[idx]); loadMosaic(true);
+}
+function rotate(d) { setIdx(idx + d); }
 
 function enter() {
   const c = consoles[idx];
-  if (!c.available) return toast(`Todavía no hay emulador de ${c.short}. Puedes guardar sus ROMs desde ya.`);
+  if (!c.available) return toast(`${c.name}: PRÓXIMAMENTE. Aún no hay emulador, pero ya puedes guardar sus juegos.`, 4200);
   openLibrary(c);
+}
+
+/* ---------- información de la consola (derecha) ---------- */
+function renderInfo(c) {
+  const sig = JSON.stringify(c) + idx;
+  if (sig === infoSig) return;
+  infoSig = sig;
+  const [c1] = COLORS[c.id] || ['#555'];
+  $('#info-pane').style.setProperty('--tint', c1 + '99');
+
+  const lg = $('#i-logo'); lg.innerHTML = '';
+  if (c.logo) { lg.className = ''; const im = new Image(); im.alt = c.short; im.src = c.logo; lg.appendChild(im); }
+  else { lg.className = 'txt'; lg.textContent = c.short; }
+
+  $('#i-name').textContent = c.name;
+  $('#i-sub').textContent = `${c.maker} · ${c.year} · ${c.tagline}`;
+  const st = $('#i-state');
+  st.textContent = c.available ? 'DISPONIBLE' : 'PRÓXIMAMENTE';
+  st.className = 'state ' + (c.available ? 'ok' : 'soon');
+  $('#i-desc').textContent = c.description + (c.available ? '' :
+    ' Todavía no hay emulador para esta consola; ve guardando sus juegos en la carpeta indicada y aparecerán aquí cuando esté listo.');
+
+  const rows = [
+    ['CPU', c.cpu], ['Video', c.video],
+    ['Núcleo', c.core ? `${c.core} · detectado ✔` : 'No instalado (en desarrollo)'],
+    ['Formatos', c.formats.map(e => '.' + e).join('  ')],
+  ];
+  if (c.models.length) rows.push(['Modelos', c.models.join(' · ')]);
+  rows.push(['Juegos guardados', String(c.game_count)], ['Carpeta', c.folder]);
+  $('#i-specs').innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
+
+  const feats = c.features.length ? c.features : ['En desarrollo'];
+  $('#i-feats').innerHTML = feats.map(f => `<span class="chip">${esc(f)}</span>`).join('');
+
+  const b = $('#home-enter');
+  b.disabled = !c.available;
+  b.textContent = c.available ? 'Entrar' : 'PRÓXIMAMENTE';
+  b.classList.toggle('primary', c.available);
+}
+
+/* ---------- mosaico de juegos (izquierda) ---------- */
+const MOSAIC_MAX = 24;
+const SHAPES = ['big', '', '', 'wide', '', 'tall', '', '', 'wide', ''];
+function hueOf(str) { let h = 0; for (const ch of str) h = (h * 31 + ch.charCodeAt(0)) % 360; return h; }
+
+async function loadMosaic(force) {
+  const c = consoles[idx], req = ++mosaicReq;
+  let games = [];
+  try { games = (await (await fetch('/api/games?console=' + c.id)).json()).games || []; } catch {}
+  if (req !== mosaicReq) return;
+  const sig = c.id + '|' + games.map(g => g.file + (g.cover || '')).join('|');
+  if (!force && sig === lastMosaicSig) return;
+  lastMosaicSig = sig;
+  renderMosaic(c, games);
+}
+
+function ghost(text, cls) {
+  const t = document.createElement('div');
+  t.className = 'tile ghost ' + (cls || '');
+  t.textContent = text;
+  return t;
+}
+
+function paintNoCover(t, c, g) {
+  const h = hueOf(g.title);
+  t.classList.add('nocover');
+  t.style.background = `linear-gradient(145deg, hsl(${h} 55% 38%), hsl(${(h + 40) % 360} 60% 20%))`;
+  t.innerHTML = `${esc(g.title)}<small>${esc(c.short)}</small>`;
+}
+
+function makeTile(c, g, i) {
+  const t = document.createElement('div');
+  t.className = 'tile ' + SHAPES[i % SHAPES.length];
+  t.title = g.title;
+  if (g.cover) {
+    t.innerHTML = `<img loading="lazy" alt="" src="${esc(g.cover)}"><div class="cap">${esc(g.title)}</div>`;
+    t.querySelector('img').onerror = () => { t.innerHTML = ''; paintNoCover(t, c, g); };
+  } else paintNoCover(t, c, g);
+  t.onclick = () => (c.available ? openGameInLibrary(c, g) : toast(`${c.short}: PRÓXIMAMENTE`));
+  return t;
+}
+
+function renderMosaic(c, list) {
+  const m = $('#mosaic'); m.innerHTML = '';
+  $('#mosaic-title').textContent = list.length ? `Juegos de ${c.short} · ${list.length}` : `Juegos de ${c.short}`;
+  if (!list.length) {
+    const big = c.available ? ghost('Aún no hay juegos. Arrastra tus ROMs aquí o usa «Agregar ROM / ISO».', 'big')
+                            : ghost('PRÓXIMAMENTE', 'big soon');
+    m.appendChild(big);
+    for (let i = 0; i < 5; i++) m.appendChild(ghost('＋'));
+    return;
+  }
+  list.slice(0, MOSAIC_MAX).forEach((g, i) => m.appendChild(makeTile(c, g, i)));
+  if (list.length > MOSAIC_MAX) {
+    const more = document.createElement('div');
+    more.className = 'tile more';
+    more.textContent = `+${list.length - MOSAIC_MAX}`;
+    more.onclick = enter;
+    m.appendChild(more);
+  }
+}
+
+async function openGameInLibrary(c, g) {
+  await openLibrary(c);
+  const i = visibleGames().findIndex(x => x.file === g.file);
+  if (i >= 0) { sel = i; renderGames(); }
+}
+
+async function refreshHome() {
+  if (screen !== 'home') return;
+  try { consoles = await (await fetch('/api/consoles')).json(); renderInfo(consoles[idx]); } catch {}
+  loadMosaic();
 }
 
 /* ================= Biblioteca ================= */
@@ -306,7 +529,7 @@ async function openLibrary(c) {
   pollTimer = setInterval(() => loadGames(true), 4000); // detecta archivos copiados a la carpeta
 }
 
-function closeLibrary() { clearInterval(pollTimer); show('home'); }
+function closeLibrary() { clearInterval(pollTimer); show('home'); layout(); refreshHome(); }
 
 async function loadGames(silent) {
   try {
@@ -532,7 +755,7 @@ function upload(file) {
 
 async function addFiles(files) {
   for (const f of files) await upload(f);
-  if (screen === 'library') loadGames();
+  if (screen === 'library') loadGames(); else refreshHome();
 }
 
 $('#picker').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
@@ -574,19 +797,22 @@ addEventListener('keyup', e => { if (screen === 'player') playerKey(e, false); }
 addEventListener('blur', () => { pressed.clear(); recomputeKb(); });
 
 let lastWheel = 0;
-$('#home').addEventListener('wheel', e => {
-  const d = e.deltaY || e.deltaX, now = Date.now();
+$('#wheel').addEventListener('wheel', e => {
+  const d = e.deltaX || e.deltaY, now = Date.now();
   if (Math.abs(d) < 10 || now - lastWheel < 250) return;
   lastWheel = now; rotate(d > 0 ? 1 : -1);
 }, { passive: true });
 
-let touchX = null;
-$('#home').addEventListener('touchstart', e => touchX = e.touches[0].clientX, { passive: true });
-$('#home').addEventListener('touchend', e => {
-  if (touchX === null) return;
-  const dx = e.changedTouches[0].clientX - touchX; touchX = null;
-  if (Math.abs(dx) > 40) rotate(dx < 0 ? 1 : -1);
+let dragX = null;
+$('#wheel').addEventListener('pointerdown', e => { dragX = e.clientX; });
+addEventListener('pointerup', e => {
+  if (dragX === null) return;
+  const dx = e.clientX - dragX; dragX = null;
+  if (Math.abs(dx) > 50) { moved = true; rotate(dx < 0 ? 1 : -1); setTimeout(() => { moved = false; }, 60); }
 });
+$('#prev').onclick = () => rotate(-1);
+$('#next').onclick = () => rotate(1);
+addEventListener('resize', () => { if (screen === 'home') layout(); });
 
 let padPrev = [];
 const PAD_KEYS = { 14: 'ArrowLeft', 15: 'ArrowRight', 12: 'ArrowUp', 13: 'ArrowDown', 0: 'Enter', 1: 'Escape' };
@@ -614,11 +840,14 @@ $('#search').oninput = () => { sel = 0; renderGames(); };
   try {
     consoles = await (await fetch('/api/consoles')).json();
   } catch { return toast('No se pudo conectar con el servidor', 8000); }
-  const exts = [...new Set(consoles.flatMap(c => c.extensions).concat('iso'))];
+  const exts = [...new Set(consoles.flatMap(c => c.formats))];
   $('#picker').accept = exts.map(e => '.' + e).join(',');
-  renderCarousel();
+  buildWheel();
+  renderInfo(consoles[idx]);
+  loadMosaic(true);
   renderSettings();
   pollPad();
+  setInterval(refreshHome, 5000);
 })();
 </script>
 </body>

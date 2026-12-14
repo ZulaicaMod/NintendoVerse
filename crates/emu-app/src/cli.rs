@@ -1,5 +1,5 @@
 //! Modo sin interfaz:
-//!   nintendo-emu run juego.nes --frames 300 --screenshot captura.ppm --wav audio.wav --region pal
+//!   nintendoverse run juego.nes --frames 300 --screenshot captura.ppm --wav audio.wav --region pal
 
 use std::{fs, process};
 
@@ -10,7 +10,7 @@ use crate::arg_value;
 
 pub fn run(args: &[String]) {
     let Some(path) = args.first() else {
-        eprintln!("Uso: nintendo-emu run <juego.nes> [--frames N] [--region ntsc|pal|dendy] [--screenshot salida.ppm] [--wav salida.wav]");
+        eprintln!("Uso: nintendoverse run <juego.nes> [--frames N] [--region ntsc|pal|dendy] [--screenshot salida.ppm] [--wav salida.wav]");
         process::exit(1);
     };
     let frames: u32 = arg_value(args, "--frames").and_then(|v| v.parse().ok()).unwrap_or(60);

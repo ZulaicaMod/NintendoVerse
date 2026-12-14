@@ -12,7 +12,6 @@ use std::{
 };
 
 use emu_core::Console;
-use nes_core::{Nes, Region};
 use serde_json::json;
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
@@ -67,11 +66,11 @@ fn serve(args: &[String]) {
     let base = base_dir();
     let dirs = Dirs {
         roms: arg_value(args, "--roms").map(PathBuf::from).unwrap_or_else(|| base.join("roms")),
-        covers: base.join("covers"),
+        covers: arg_value(args, "--covers").map(PathBuf::from).unwrap_or_else(|| base.join("covers")),
     };
 
-    if let Err(e) = library::ensure_dirs(&dirs.roms) {
-        eprintln!("No se pudo crear la carpeta de juegos {}: {e}", dirs.roms.display());
+    if let Err(e) = library::ensure_dirs(&dirs.roms, &dirs.covers) {
+        eprintln!("No se pudieron crear las carpetas de juegos/portadas: {e}");
         process::exit(1);
     }
     let server = Server::http(format!("0.0.0.0:{port}")).unwrap_or_else(|e| {
@@ -80,8 +79,11 @@ fn serve(args: &[String]) {
     });
 
     let url = format!("http://localhost:{port}");
-    println!("Nintendo Emu listo → {url}");
-    println!("Carpeta de juegos: {} (una subcarpeta por consola)", dirs.roms.display());
+    println!("NintendoVerse listo → {url}");
+    println!("Juegos:   {} (una subcarpeta por consola)", dirs.roms.display());
+    println!("Portadas: {} (logos como nes.png; portadas en <consola>/<nombre de la ROM>.png)", dirs.covers.display());
+    let ready: Vec<_> = consoles::CONSOLES.iter().filter(|c| c.available()).map(|c| c.short).collect();
+    println!("Emuladores disponibles: {}", ready.join(", "));
     if !args.iter().any(|a| a == "--no-browser") && env::var_os("CODESPACES").is_none() {
         open_browser(&url);
     }
@@ -96,41 +98,33 @@ fn serve(args: &[String]) {
 }
 
 /// Muchas ROMs europeas no marcan PAL en la cabecera pero sí en el nombre.
-fn region_from_name(name: &str) -> Option<Region> {
+fn variant_hint(name: &str) -> Option<&'static str> {
     let n = name.to_ascii_lowercase();
     let pal: &[&str] = &[
         "(e)", "(europe)", "(pal)", "(germany)", "(france)", "(spain)", "(italy)", "(sweden)",
         "(australia)", "(uk)", "(netherlands)",
     ];
-    pal.iter().any(|t| n.contains(t)).then_some(Region::Pal)
+    pal.iter().any(|t| n.contains(t)).then_some("pal")
 }
 
 fn start_game(dirs: &Dirs, player: &Player, id: &str, file: &str, variant: &str) -> Result<serde_json::Value, String> {
     let console = consoles::find(id).ok_or("Consola desconocida")?;
-    if !console.available {
-        return Err(format!("Aún no hay emulador de {}", console.short));
-    }
+    let factory = console
+        .factory
+        .ok_or_else(|| format!("{}: PRÓXIMAMENTE, aún no hay emulador", console.short))?;
     if file.is_empty() || file.contains(['/', '\\']) || file.starts_with('.') {
         return Err("Nombre de archivo inválido".into());
     }
     let data = fs::read(dirs.roms.join(console.id).join(file)).map_err(|e| format!("No se pudo leer {file}: {e}"))?;
 
-    let emu: Box<dyn Console> = match console.id {
-        "nes" => {
-            let mut nes = Nes::new(&data)?;
-            // "auto": región de la cabecera (o del nombre si la cabecera dice NTSC).
-            let region = match Region::from_id(variant) {
-                Some(forced) => Some(forced),
-                None if nes.region() == Region::Ntsc => region_from_name(file),
-                None => None,
-            };
-            if let Some(r) = region {
-                nes.set_region(r);
-            }
-            Box::new(nes)
-        }
-        _ => return Err(format!("Aún no hay emulador de {}", console.short)),
-    };
+    let mut emu: Box<dyn Console> = factory(&data)?;
+    // "auto": el modelo de la ROM (o el del nombre si la cabecera dice NTSC).
+    let forced = (!variant.is_empty() && variant != "auto").then(|| variant.to_string());
+    let chosen = forced.or_else(|| if emu.variant() == "ntsc" { variant_hint(file).map(String::from) } else { None });
+    if let Some(v) = chosen {
+        emu.set_variant(&v);
+    }
+
     let info = player.start(emu);
     let variants: Vec<_> = info.variants.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect();
     let variant_name = info.variants.iter().find(|(id, _)| *id == info.variant).map(|(_, n)| *n).unwrap_or("");
@@ -154,9 +148,15 @@ fn handle(mut request: Request, dirs: &Dirs, player: &Player) {
             let list: Vec<_> = consoles::CONSOLES
                 .iter()
                 .map(|c| {
+                    let logo = library::find_cover(&dirs.covers, c.id).map(|f| format!("/covers/{}", library::url_encode(&f)));
                     json!({
-                        "id": c.id, "short": c.short, "name": c.name, "tagline": c.tagline,
-                        "extensions": c.extensions, "available": c.available,
+                        "id": c.id, "short": c.short, "name": c.name, "maker": c.maker, "tagline": c.tagline,
+                        "year": c.year, "cpu": c.cpu, "video": c.video, "description": c.description,
+                        "extensions": c.extensions, "formats": c.formats(), "models": c.models,
+                        "features": c.features, "available": c.available(), "core": c.core_name,
+                        "game_count": library::count_games(&dirs.roms, c),
+                        "folder": dirs.roms.join(c.id).display().to_string(),
+                        "logo": logo,
                     })
                 })
                 .collect();
@@ -167,7 +167,7 @@ fn handle(mut request: Request, dirs: &Dirs, player: &Player) {
             let id = query_param(query, "console").unwrap_or_default();
             match consoles::find(&id) {
                 Some(c) => {
-                    let games = library::list_games(&dirs.roms, c);
+                    let games = library::list_games(&dirs.roms, &dirs.covers, c);
                     let folder = dirs.roms.join(c.id).display().to_string();
                     respond_json(request, 200, json!({ "console": c.id, "folder": folder, "games": games }));
                 }
@@ -182,7 +182,7 @@ fn handle(mut request: Request, dirs: &Dirs, player: &Player) {
                 Ok((c, file)) => respond_json(
                     request,
                     200,
-                    json!({ "ok": true, "console": c.id, "console_name": c.name, "available": c.available, "file": file }),
+                    json!({ "ok": true, "console": c.id, "console_name": c.name, "available": c.available(), "file": file }),
                 ),
                 Err(e) => respond_json(request, 400, json!({ "error": e })),
             }
@@ -220,12 +220,17 @@ fn handle(mut request: Request, dirs: &Dirs, player: &Player) {
             respond_json(request, if ok { 200 } else { 400 }, json!({ "ok": ok }));
         }
 
-        // Portadas opcionales: covers/nes.png, covers/snes.png, ...
+        // Logos (covers/nes.png) y portadas (covers/nes/Nombre de la ROM.png).
         (Method::Get, p) if p.starts_with("/covers/") => {
-            let name = &p["/covers/".len()..];
-            let safe = !name.is_empty() && !name.contains(['/', '\\']) && !name.contains("..");
-            match safe.then(|| fs::read(dirs.covers.join(name)).ok()).flatten() {
-                Some(data) => respond(request, 200, mime_for(name), data),
+            let decoded = url_decode(&p["/covers/".len()..]);
+            let parts: Vec<&str> = decoded.split('/').collect();
+            let safe = (1..=2).contains(&parts.len())
+                && parts.iter().all(|s| !s.is_empty() && !s.starts_with('.') && !s.contains('\\'));
+            let file = safe
+                .then(|| fs::read(parts.iter().fold(dirs.covers.clone(), |acc, s| acc.join(s))).ok())
+                .flatten();
+            match file {
+                Some(data) => respond(request, 200, mime_for(parts[parts.len() - 1]), data),
                 None => respond(request, 404, "text/plain", b"no encontrado".to_vec()),
             }
         }

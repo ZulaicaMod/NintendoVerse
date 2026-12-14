@@ -1,25 +1,118 @@
-//! Registro de consolas. Para agregar una nueva: una entrada aquí + su crate núcleo.
+//! Registro de consolas. Un emulador está DISPONIBLE solo si tiene un núcleo
+//! (`factory`); si no, la interfaz lo marca como PRÓXIMAMENTE.
+//! Para activar una consola nueva: escribir su núcleo y poner `core_name` + `factory`.
 
 use std::{fs::File, io::Read, path::Path};
+
+use emu_core::Console;
+use nes_core::Nes;
+
+/// Crea una consola lista para jugar a partir de los bytes de la ROM.
+pub type CoreFactory = fn(&[u8]) -> Result<Box<dyn Console>, String>;
 
 pub struct ConsoleInfo {
     pub id: &'static str,
     pub short: &'static str,
     pub name: &'static str,
+    pub maker: &'static str,
     pub tagline: &'static str,
+    pub year: &'static str,
+    pub cpu: &'static str,
+    pub video: &'static str,
+    pub description: &'static str,
     pub extensions: &'static [&'static str],
-    pub available: bool,
+    pub models: &'static [&'static str],
+    pub features: &'static [&'static str],
+    pub core_name: Option<&'static str>,
+    pub factory: Option<CoreFactory>,
+}
+
+impl ConsoleInfo {
+    pub fn available(&self) -> bool {
+        self.factory.is_some()
+    }
+
+    /// Extensiones que acepta (los .iso de GameCube/Wii se distinguen por su cabecera).
+    pub fn formats(&self) -> Vec<&'static str> {
+        let mut v = self.extensions.to_vec();
+        if matches!(self.id, "gamecube" | "wii") {
+            v.push("iso");
+        }
+        v
+    }
+}
+
+fn nes_factory(data: &[u8]) -> Result<Box<dyn Console>, String> {
+    Ok(Box::new(Nes::new(data)?))
 }
 
 pub const CONSOLES: &[ConsoleInfo] = &[
-    ConsoleInfo { id: "nes", short: "NES", name: "Nintendo Entertainment System", tagline: "1983 · 8 bits", extensions: &["nes"], available: true },
-    ConsoleInfo { id: "gb", short: "GB", name: "Game Boy / Game Boy Color", tagline: "1989 · portátil", extensions: &["gb", "gbc"], available: false },
-    ConsoleInfo { id: "snes", short: "SNES", name: "Super Nintendo", tagline: "1990 · 16 bits", extensions: &["sfc", "smc"], available: false },
-    ConsoleInfo { id: "n64", short: "N64", name: "Nintendo 64", tagline: "1996 · 64 bits", extensions: &["z64", "n64", "v64"], available: false },
-    ConsoleInfo { id: "gba", short: "GBA", name: "Game Boy Advance", tagline: "2001 · portátil", extensions: &["gba"], available: false },
-    ConsoleInfo { id: "gamecube", short: "GC", name: "Nintendo GameCube", tagline: "2001 · discos", extensions: &["gcm"], available: false },
-    ConsoleInfo { id: "nds", short: "NDS", name: "Nintendo DS", tagline: "2004 · doble pantalla", extensions: &["nds"], available: false },
-    ConsoleInfo { id: "wii", short: "Wii", name: "Nintendo Wii", tagline: "2006 · discos", extensions: &["wbfs"], available: false },
+    ConsoleInfo {
+        id: "nes", short: "NES", name: "Nintendo Entertainment System", maker: "Nintendo",
+        tagline: "8 bits", year: "1983 (Japón) · 1985 (América)",
+        cpu: "Ricoh 2A03 (6502 a 1,79 MHz)", video: "PPU 2C02 · 256×240",
+        description: "La consola que devolvió los videojuegos a la sala de estar. Emulación de CPU, PPU y APU con los modelos NTSC, PAL y Dendy.",
+        extensions: &["nes"],
+        models: &["NTSC", "PAL", "Dendy"],
+        features: &["Audio completo (APU)", "NTSC · PAL · Dendy", "Mappers 0, 1, 2, 3, 4, 7, 11, 66, 71", "Teclado y gamepad"],
+        core_name: Some("nes-core"), factory: Some(nes_factory),
+    },
+    ConsoleInfo {
+        id: "gb", short: "GB", name: "Game Boy / Game Boy Color", maker: "Nintendo",
+        tagline: "Portátil", year: "1989 · 1998",
+        cpu: "Sharp LR35902 (4,19 MHz)", video: "LCD 160×144",
+        description: "La portátil más vendida de su época, con su versión a color.",
+        extensions: &["gb", "gbc"], models: &[], features: &[],
+        core_name: None, factory: None,
+    },
+    ConsoleInfo {
+        id: "snes", short: "SNES", name: "Super Nintendo", maker: "Nintendo",
+        tagline: "16 bits", year: "1990 (Japón) · 1991 (América)",
+        cpu: "Ricoh 5A22 (65816)", video: "PPU1 + PPU2 · 256×224",
+        description: "Modo 7, sonido de 8 canales y una de las mejores bibliotecas de la historia.",
+        extensions: &["sfc", "smc"], models: &[], features: &[],
+        core_name: None, factory: None,
+    },
+    ConsoleInfo {
+        id: "n64", short: "N64", name: "Nintendo 64", maker: "Nintendo",
+        tagline: "64 bits", year: "1996",
+        cpu: "NEC VR4300 (MIPS, 93,75 MHz)", video: "RCP: RSP + RDP",
+        description: "El salto a las 3D con cartuchos y cuatro puertos de control.",
+        extensions: &["z64", "n64", "v64"], models: &[], features: &[],
+        core_name: None, factory: None,
+    },
+    ConsoleInfo {
+        id: "gba", short: "GBA", name: "Game Boy Advance", maker: "Nintendo",
+        tagline: "Portátil de 32 bits", year: "2001",
+        cpu: "ARM7TDMI (16,8 MHz)", video: "LCD 240×160",
+        description: "Una portátil de 32 bits con juegos de SNES y títulos propios.",
+        extensions: &["gba"], models: &[], features: &[],
+        core_name: None, factory: None,
+    },
+    ConsoleInfo {
+        id: "gamecube", short: "GC", name: "Nintendo GameCube", maker: "Nintendo",
+        tagline: "Discos de 8 cm", year: "2001",
+        cpu: "IBM Gekko (PowerPC, 485 MHz)", video: "ATI Flipper",
+        description: "La consola cúbica con discos miniDVD y control de cuatro puertos.",
+        extensions: &["gcm"], models: &[], features: &[],
+        core_name: None, factory: None,
+    },
+    ConsoleInfo {
+        id: "nds", short: "NDS", name: "Nintendo DS", maker: "Nintendo",
+        tagline: "Doble pantalla", year: "2004",
+        cpu: "ARM946E-S + ARM7TDMI", video: "Dos pantallas 256×192",
+        description: "Doble pantalla, una táctil, y una biblioteca enorme.",
+        extensions: &["nds"], models: &[], features: &[],
+        core_name: None, factory: None,
+    },
+    ConsoleInfo {
+        id: "wii", short: "Wii", name: "Nintendo Wii", maker: "Nintendo",
+        tagline: "Control por movimiento", year: "2006",
+        cpu: "IBM Broadway (PowerPC, 729 MHz)", video: "ATI Hollywood",
+        description: "El control por movimiento llevó los videojuegos a toda la familia.",
+        extensions: &["wbfs"], models: &[], features: &[],
+        core_name: None, factory: None,
+    },
 ];
 
 pub fn find(id: &str) -> Option<&'static ConsoleInfo> {

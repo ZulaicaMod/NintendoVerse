@@ -1,4 +1,5 @@
-//! Biblioteca de juegos: carpeta `roms/<consola>/` + incorporación de archivos nuevos.
+//! Biblioteca de juegos: carpeta `roms/<consola>/`, portadas `covers/<consola>/` e
+//! incorporación de archivos nuevos.
 
 use std::{
     fs::{self, File},
@@ -10,42 +11,72 @@ use serde_json::{json, Value};
 
 use crate::consoles::{self, ConsoleInfo, CONSOLES};
 
-pub fn ensure_dirs(root: &Path) -> io::Result<()> {
+const IMAGE_EXTS: [&str; 5] = ["png", "webp", "jpg", "jpeg", "svg"];
+
+pub fn ensure_dirs(roms: &Path, covers: &Path) -> io::Result<()> {
     for c in CONSOLES {
-        fs::create_dir_all(root.join(c.id))?;
+        fs::create_dir_all(roms.join(c.id))?;
+        fs::create_dir_all(covers.join(c.id))?;
     }
-    fs::create_dir_all(root.join(".incoming"))
+    fs::create_dir_all(roms.join(".incoming"))
 }
 
-pub fn list_games(root: &Path, console: &ConsoleInfo) -> Vec<Value> {
+/// Busca `dir/<stem>.{png,webp,jpg,jpeg,svg}` y devuelve el nombre del archivo.
+pub fn find_cover(dir: &Path, stem: &str) -> Option<String> {
+    IMAGE_EXTS.iter().map(|e| format!("{stem}.{e}")).find(|name| dir.join(name).is_file())
+}
+
+pub fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn is_game_file(console: &ConsoleInfo, path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|x| x.to_str())
+            .map(|x| consoles::accepts(console, &x.to_ascii_lowercase()))
+            .unwrap_or(false)
+}
+
+pub fn count_games(roms: &Path, console: &ConsoleInfo) -> usize {
+    fs::read_dir(roms.join(console.id))
+        .map(|rd| rd.flatten().filter(|e| is_game_file(console, &e.path())).count())
+        .unwrap_or(0)
+}
+
+pub fn list_games(roms: &Path, covers: &Path, console: &ConsoleInfo) -> Vec<Value> {
     let mut out = Vec::new();
-    let Ok(entries) = fs::read_dir(root.join(console.id)) else {
+    let Ok(entries) = fs::read_dir(roms.join(console.id)) else {
         return out;
     };
+    let cover_dir = covers.join(console.id);
     for e in entries.flatten() {
         let path = e.path();
-        let Some(ext) = path.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase()) else {
-            continue;
-        };
-        if !consoles::accepts(console, &ext) {
+        if !is_game_file(console, &path) {
             continue;
         }
         let Ok(meta) = e.metadata() else { continue };
-        if !meta.is_file() {
-            continue;
-        }
-        let title = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().replace('_', " "))
-            .unwrap_or_default();
+        let ext = path.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let mut item = json!({
             "file": e.file_name().to_string_lossy(),
-            "title": title,
+            "title": stem.replace('_', " "),
             "size": meta.len(),
             "ext": ext,
             "playable": false,
-            "detail": "Aún sin emulador para esta consola",
+            "detail": "PRÓXIMAMENTE: aún no hay emulador para esta consola",
         });
+        if let Some(f) = find_cover(&cover_dir, &stem) {
+            item["cover"] = json!(format!("/covers/{}/{}", console.id, url_encode(&f)));
+        }
         if console.id == "nes" {
             let mut h = [0u8; 16];
             let header = File::open(&path).ok().and_then(|mut f| f.read_exact(&mut h).ok().map(|_| h));

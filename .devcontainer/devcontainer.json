@@ -1,8 +1,8 @@
 {
-  "name": "nintendo-emu",
+  "name": "nintendoverse",
   "image": "mcr.microsoft.com/devcontainers/rust:1",
   "forwardPorts": [8080],
-  "portsAttributes": { "8080": { "label": "Nintendo Emu", "onAutoForward": "openBrowser" } },
+  "portsAttributes": { "8080": { "label": "NintendoVerse", "onAutoForward": "openBrowser" } },
   "customizations": {
     "vscode": { "extensions": ["rust-lang.rust-analyzer", "vadimcn.vscode-lldb"] }
   }
