@@ -2,3 +2,5 @@
 *.nes
 *.sav
 /roms/
+/covers/
+config.json

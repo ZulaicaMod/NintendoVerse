@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/emu-core", "crates/nes-core", "crates/emu-app"]
+members = ["crates/emu-core", "crates/nes-core", "crates/nintendoverse"]
 
 [workspace.package]
 version = "0.1.0"
