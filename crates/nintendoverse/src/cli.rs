@@ -101,15 +101,14 @@ fn run_console(mut emu: Box<dyn Console>, o: &Opts) -> Result<(), String> {
         println!("Captura guardada en {out}");
     }
     if let Some(out) = &o.wav {
-        write_wav(out, emu.audio_rate(), emu.audio_channels(), &audio).map_err(|e| format!("No se pudo guardar {out}: {e}"))?;
+        write_wav(out, emu.audio_rate(), emu.audio_channels() as u16, &audio).map_err(|e| format!("No se pudo guardar {out}: {e}"))?;
         println!("Audio guardado en {out} ({} muestras)", audio.len());
     }
     Ok(())
 }
 
-/// WAV PCM de 16 bits (mono o estéreo intercalado según `channels`).
-fn write_wav(path: &str, rate: u32, channels: usize, samples: &[f32]) -> std::io::Result<()> {
-    let ch = channels.max(1) as u16;
+/// WAV mono de 16 bits.
+fn write_wav(path: &str, rate: u32, channels: u16, samples: &[f32]) -> std::io::Result<()> {
     let data_len = (samples.len() * 2) as u32;
     let mut b = Vec::with_capacity(44 + samples.len() * 2);
     b.extend_from_slice(b"RIFF");
@@ -117,10 +116,10 @@ fn write_wav(path: &str, rate: u32, channels: usize, samples: &[f32]) -> std::io
     b.extend_from_slice(b"WAVEfmt ");
     b.extend_from_slice(&16u32.to_le_bytes());
     b.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    b.extend_from_slice(&ch.to_le_bytes());
+    b.extend_from_slice(&channels.to_le_bytes());
     b.extend_from_slice(&rate.to_le_bytes());
-    b.extend_from_slice(&(rate * ch as u32 * 2).to_le_bytes());
-    b.extend_from_slice(&(ch * 2).to_le_bytes());
+    b.extend_from_slice(&(rate * 2 * channels as u32).to_le_bytes());
+    b.extend_from_slice(&(2 * channels).to_le_bytes());
     b.extend_from_slice(&16u16.to_le_bytes());
     b.extend_from_slice(b"data");
     b.extend_from_slice(&data_len.to_le_bytes());

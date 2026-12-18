@@ -33,6 +33,7 @@ impl AudioOut {
             mute: Arc::new(AtomicBool::new(false)),
             stop: Arc::new(AtomicBool::new(false)),
             max_len: per_second / 4, // como mucho 250 ms de audio en espera
+            channels,
         };
         let source = SinkSource {
             buf: Arc::clone(&sink.buf),
@@ -58,6 +59,7 @@ pub struct AudioSink {
     mute: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     max_len: usize,
+    channels: usize,
 }
 
 impl AudioSink {
@@ -66,7 +68,9 @@ impl AudioSink {
         b.extend(samples.iter().copied());
         let len = b.len();
         if len > self.max_len {
-            b.drain(..len - self.max_len); // si el audio se atrasa, descarta lo más viejo
+            // si el audio se atrasa, descarta lo más viejo (siempre cuadros completos: no cruza L/R)
+            let excess = len - self.max_len;
+            b.drain(..excess - excess % self.channels.max(1));
         }
     }
 
@@ -139,5 +143,39 @@ impl Source for SinkSource {
     }
     fn total_duration(&self) -> Option<Duration> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sink(channels: usize, max_len: usize) -> AudioSink {
+        AudioSink {
+            buf: Arc::new(Mutex::new(VecDeque::new())),
+            volume: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            mute: Arc::new(AtomicBool::new(false)),
+            stop: Arc::new(AtomicBool::new(false)),
+            max_len,
+            channels,
+        }
+    }
+
+    #[test]
+    fn el_recorte_estereo_no_cruza_los_canales() {
+        let s = sink(2, 9); // límite impar a propósito
+        let data: Vec<f32> = (0..20).map(|i| i as f32).collect();
+        s.push(&data);
+        let b = s.buf.lock().unwrap();
+        // las muestras pares son L: la primera que queda debe ser un L (índice par)
+        assert_eq!(b[0] as usize % 2, 0, "el búfer debe empezar en un canal izquierdo: {:?}", b);
+        assert!(b.len() <= 10);
+    }
+
+    #[test]
+    fn mono_recorta_exacto() {
+        let s = sink(1, 5);
+        s.push(&(0..12).map(|i| i as f32).collect::<Vec<_>>());
+        assert_eq!(s.buf.lock().unwrap().len(), 5);
     }
 }

@@ -1,122 +1,165 @@
-//! S-DSP (Sony CXD1222Q-1): 8 voces con muestras BRR, interpolación gaussiana,
-//! envolventes ADSR/GAIN, ruido, eco con filtro FIR y mezcla estéreo.
-//! Genera una muestra (L, R) cada 32 ciclos del SPC700 (≈32 kHz).
+//! S-DSP: 8 voces con muestras BRR, envolventes ADSR/GAIN, modulación de tono, ruido,
+//! eco con filtro FIR y volúmenes. Genera una muestra estéreo cada 32 ciclos del SPC700 (32 kHz).
+//!
+//! Aproximación conocida: la interpolación usa una campana gaussiana calculada (4 puntos), no la
+//! tabla exacta de 512 valores del chip, así que el timbre es muy parecido pero no idéntico.
 
-pub const REGISTERS: usize = 128;
+use emu_core::{StateReader, StateWriter};
 
-/// Cada cuántos samples del DSP se dispara un evento del contador (tasas 0..31).
-const COUNTER_RATE: [u16; 32] = [
-    0, 2048, 1536, 1280, 1024, 768, 640, 512, 384, 320, 256, 192, 160, 128, 96, 80, 64, 48, 40, 32, 24, 20, 16, 12, 10, 8, 6, 5, 4,
-    3, 2, 1,
+/// Muestras entre pasos de la envolvente según el índice de tasa (0 = nunca).
+const RATES: [u32; 32] = [
+    0, 2048, 1536, 1280, 1024, 768, 640, 512, 384, 320, 256, 192, 160, 128, 96, 80, 64, 48, 40, 32, 24, 20, 16, 12, 10, 8, 6, 5, 4, 3,
+    2, 1,
 ];
 
-/// Desfase del contador para cada tasa (así no todas caen en el mismo sample).
-const COUNTER_OFFSET: [u16; 32] = [
-    0, 0, 1040, 536, 0, 1040, 536, 0, 1040, 536, 0, 1040, 536, 0, 1040, 536, 0, 1040, 536, 0, 1040, 536, 0, 1040, 536, 0,
-    1040, 536, 0, 1040, 0, 0,
-];
-
-const COUNTER_PERIOD: u16 = 30720; // 2048 * 5 * 3
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum EnvMode {
-    Release = 0,
-    Attack = 1,
-    Decay = 2,
-    Sustain = 3,
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Env {
+    Attack,
+    Decay,
+    Sustain,
+    Release,
 }
 
 #[derive(Clone, Copy)]
 struct Voice {
-    // registros del DSP
-    volume: [i8; 2],
-    pitch: u16,
-    source: u8,
-    adsr0: u8,
-    adsr1: u8,
-    gain: u8,
-    keyon: bool,
-    keyoff: bool,
-    modulate: bool,
-    noise: bool,
-    echo: bool,
-    // estado interno
-    buffer: [i16; 12],
-    buffer_offset: u8,
-    gaussian_offset: u16,
-    brr_address: u16,
-    brr_offset: u8,
-    keyon_delay: u8,
-    env_mode: EnvMode,
-    envelope: i32,
-    env_internal: i32,
-    keylatch: bool,
-    keyon_latch: bool,
-    keyoff_latch: bool,
-    end: bool,
-    looped: bool,
+    active: bool,
+    env_state: Env,
+    env: i32,
+    env_cnt: u32,
+    addr: u16,
+    hdr: u8,
+    block: [i16; 16],
+    prev: [i16; 3],
+    counter: u32,
+    p1: i32,
+    p2: i32,
+    out: i32,
 }
 
-impl Default for Voice {
-    fn default() -> Self {
+impl Voice {
+    const fn new() -> Self {
         Self {
-            volume: [0; 2],
-            pitch: 0,
-            source: 0,
-            adsr0: 0,
-            adsr1: 0,
-            gain: 0,
-            keyon: false,
-            keyoff: false,
-            modulate: false,
-            noise: false,
-            echo: false,
-            buffer: [0; 12],
-            buffer_offset: 0,
-            gaussian_offset: 0,
-            brr_address: 0,
-            brr_offset: 1,
-            keyon_delay: 0,
-            env_mode: EnvMode::Release,
-            envelope: 0,
-            env_internal: 0,
-            keylatch: false,
-            keyon_latch: false,
-            keyoff_latch: false,
-            end: false,
-            looped: false,
+            active: false,
+            env_state: Env::Release,
+            env: 0,
+            env_cnt: 0,
+            addr: 0,
+            hdr: 0,
+            block: [0; 16],
+            prev: [0; 3],
+            counter: 0,
+            p1: 0,
+            p2: 0,
+            out: 0,
+        }
+    }
+
+    /// ¿Toca avanzar la envolvente en esta muestra con esa tasa?
+    fn tick(&mut self, rate: usize) -> bool {
+        let period = RATES[rate & 31];
+        if period == 0 {
+            return false;
+        }
+        self.env_cnt += 1;
+        if self.env_cnt >= period {
+            self.env_cnt = 0;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn step_env(&mut self, adsr1: u8, adsr2: u8, gain: u8, key_off: bool) {
+        if key_off {
+            self.env_state = Env::Release;
+        }
+        if self.env_state == Env::Release {
+            self.env -= 8;
+            if self.env <= 0 {
+                self.env = 0;
+                self.active = false;
+            }
+            return;
+        }
+        if adsr1 & 0x80 != 0 {
+            match self.env_state {
+                Env::Attack => {
+                    let rate = ((adsr1 & 0x0F) as usize) * 2 + 1;
+                    if self.tick(rate) {
+                        self.env += if rate == 31 { 1024 } else { 32 };
+                        if self.env >= 0x7E0 {
+                            self.env_state = Env::Decay;
+                        }
+                        self.env = self.env.min(0x7FF);
+                    }
+                }
+                Env::Decay => {
+                    let rate = (((adsr1 >> 4) & 7) as usize) * 2 + 16;
+                    if self.tick(rate) {
+                        self.env -= ((self.env - 1) >> 8) + 1;
+                    }
+                    if (self.env >> 8) <= (adsr2 >> 5) as i32 {
+                        self.env_state = Env::Sustain;
+                    }
+                }
+                _ => {
+                    if self.tick((adsr2 & 0x1F) as usize) {
+                        self.env -= ((self.env - 1) >> 8) + 1;
+                    }
+                }
+            }
+            self.env = self.env.max(0);
+        } else if gain & 0x80 == 0 {
+            self.env = ((gain & 0x7F) as i32) << 4;
+        } else if self.tick((gain & 0x1F) as usize) {
+            match (gain >> 5) & 3 {
+                0 => self.env -= 32,
+                1 => self.env -= ((self.env - 1) >> 8) + 1,
+                2 => self.env += 32,
+                _ => self.env += if self.env < 0x600 { 32 } else { 8 },
+            }
+            self.env = self.env.clamp(0, 0x7FF);
         }
     }
 }
 
+/// Decodifica un bloque BRR de 9 bytes en 16 muestras de 15 bits. `p1`/`p2` son las dos anteriores.
+pub fn decode_block(ram: &[u8], addr: u16, p1: &mut i32, p2: &mut i32) -> [i16; 16] {
+    let h = ram[addr as usize];
+    let range = (h >> 4) as i32;
+    let filter = (h >> 2) & 3;
+    let mut out = [0i16; 16];
+    for (i, o) in out.iter_mut().enumerate() {
+        let b = ram[(addr as usize + 1 + i / 2) & 0xFFFF];
+        let nib = if i % 2 == 0 { b >> 4 } else { b & 0x0F } as i32;
+        let n = (nib << 28) >> 28; // 4 bits con signo
+        let mut s = if range <= 12 { (n << range) >> 1 } else if n < 0 { -2048 } else { 0 };
+        let (a, b2) = (*p1, *p2);
+        match filter {
+            0 => {}
+            1 => s += a + ((-a) >> 4),
+            2 => s += (a << 1) + ((-((a << 1) + a)) >> 5) - b2 + (b2 >> 4),
+            _ => s += (a << 1) + ((-(a + (a << 2) + (a << 3))) >> 6) - b2 + (((b2 << 1) + b2) >> 4),
+        }
+        s = s.clamp(-32768, 32767);
+        s = (((s << 1) as i16) >> 1) as i32; // se envuelve a 15 bits
+        *p2 = *p1;
+        *p1 = s;
+        *o = s as i16;
+    }
+    out
+}
+
 pub struct Dsp {
-    pub reg: [u8; REGISTERS],
+    pub regs: [u8; 128],
     voices: [Voice; 8],
-    gaussian: [i16; 512],
-    counter: u16,
-    clock_sample: bool,
-    // volumen principal y FLG
-    mvol: [i8; 2],
-    mute: bool,
-    reset: bool,
-    // eco
-    evol: [i8; 2],
-    efb: i8,
-    fir: [i8; 8],
-    echo_page_reg: u8,
-    echo_delay: u8,
-    echo_readonly: bool,
-    echo_page: u8,
-    echo_offset: u16,
-    echo_length: u16,
-    echo_history: [[i16; 8]; 2],
-    echo_history_offset: u8,
-    echo_input: [i16; 2],
-    // ruido
-    noise_lfsr: u16,
-    noise_freq: u8,
-    // directorio de muestras
-    dir: u8,
+    noise: u16,
+    noise_cnt: u32,
+    echo_pos: usize,
+    fir_l: [i32; 8],
+    fir_r: [i32; 8],
+    /// Pesos de la interpolación para cada fracción (0..255), sumando 2048.
+    kernel: Vec<[i32; 4]>,
 }
 
 impl Default for Dsp {
@@ -125,521 +168,271 @@ impl Default for Dsp {
     }
 }
 
-fn clamp16(v: i32) -> i32 {
-    v.clamp(-32768, 32767)
-}
-
-fn read16(ram: &[u8], addr: u16) -> u16 {
-    let a = addr as usize & 0xFFFF;
-    let b = (addr.wrapping_add(1)) as usize & 0xFFFF;
-    ram[a] as u16 | (ram[b] as u16) << 8
-}
-
-fn write16(ram: &mut [u8], addr: u16, v: u16) {
-    let a = addr as usize & 0xFFFF;
-    let b = (addr.wrapping_add(1)) as usize & 0xFFFF;
-    ram[a] = v as u8;
-    ram[b] = (v >> 8) as u8;
-}
-
 impl Dsp {
     pub fn new() -> Self {
-        let mut dsp = Self {
-            reg: [0; REGISTERS],
-            voices: std::array::from_fn(|_| Voice::default()),
-            gaussian: [0; 512],
-            counter: 0,
-            clock_sample: true,
-            mvol: [0; 2],
-            mute: true,
-            reset: true,
-            evol: [0; 2],
-            efb: 0,
-            fir: [0; 8],
-            echo_page_reg: 0,
-            echo_delay: 0,
-            echo_readonly: true,
-            echo_page: 0,
-            echo_offset: 0,
-            echo_length: 0,
-            echo_history: [[0; 8]; 2],
-            echo_history_offset: 0,
-            echo_input: [0; 2],
-            noise_lfsr: 0x4000,
-            noise_freq: 0,
-            dir: 0,
-        };
-        dsp.build_gaussian_table();
-        dsp
+        let mut regs = [0u8; 128];
+        regs[0x6C] = 0xE0; // FLG: reset + silencio + eco apagado
+        let sigma = 0.6f64;
+        let kernel = (0..256)
+            .map(|f| {
+                let x = -1.0 + f as f64 / 256.0;
+                let w: Vec<f64> = [-3.0f64, -2.0, -1.0, 0.0].iter().map(|t| (-((x - t) * (x - t)) / (2.0 * sigma * sigma)).exp()).collect();
+                let sum: f64 = w.iter().sum();
+                let mut k = [0i32; 4];
+                let mut acc = 0;
+                for i in 0..3 {
+                    k[i] = (w[i] / sum * 2048.0).round() as i32;
+                    acc += k[i];
+                }
+                k[3] = 2048 - acc;
+                k
+            })
+            .collect();
+        Self { regs, voices: [Voice::new(); 8], noise: 0x4000, noise_cnt: 0, echo_pos: 0, fir_l: [0; 8], fir_r: [0; 8], kernel }
     }
 
-    /// Tabla gaussiana de 512 coeficientes (misma construcción que el hardware documentado).
-    fn build_gaussian_table(&mut self) {
-        let mut table = [0f64; 512];
-        for n in 0..512 {
-            let k = 0.5 + n as f64;
-            let s = (std::f64::consts::PI * k * 1.280 / 1024.0).sin();
-            let t = ((std::f64::consts::PI * k * 2.000 / 1023.0).cos() - 1.0) * 0.50;
-            let u = ((std::f64::consts::PI * k * 4.000 / 1023.0).cos() - 1.0) * 0.08;
-            let r = s * (t + u + 1.0) / k;
-            table[511 - n] = r;
-        }
-        for phase in 0..128 {
-            let sum = table[phase] + table[phase + 256] + table[511 - phase] + table[255 - phase];
-            let scale = 2048.0 / sum;
-            self.gaussian[phase] = (table[phase] * scale + 0.5) as i16;
-            self.gaussian[phase + 256] = (table[phase + 256] * scale + 0.5) as i16;
-            self.gaussian[511 - phase] = (table[511 - phase] * scale + 0.5) as i16;
-            self.gaussian[255 - phase] = (table[255 - phase] * scale + 0.5) as i16;
-        }
+    pub fn read(&self, addr: u8) -> u8 {
+        self.regs[(addr & 0x7F) as usize]
     }
 
-    // ---------------------------------------------------------------- registros
-    pub fn read(&self, address: u8) -> u8 {
-        self.reg[(address & 0x7F) as usize]
-    }
-
-    pub fn write(&mut self, address: u8, data: u8) {
-        let address = address & 0x7F;
-        self.reg[address as usize] = data;
-        match address {
-            0x0C => self.mvol[0] = data as i8, // MVOLL
-            0x1C => self.mvol[1] = data as i8, // MVOLR
-            0x2C => self.evol[0] = data as i8, // EVOLL
-            0x3C => self.evol[1] = data as i8, // EVOLR
-            0x4C => {
-                // KON
-                for (n, v) in self.voices.iter_mut().enumerate() {
-                    let on = data & (1 << n) != 0;
-                    v.keyon = on;
-                    v.keylatch = on;
-                }
-            }
-            0x5C => {
-                // KOFF
-                for (n, v) in self.voices.iter_mut().enumerate() {
-                    v.keyoff = data & (1 << n) != 0;
-                }
-            }
-            0x6C => {
-                // FLG: frecuencia de ruido, eco desactivado, silencio, reset
-                self.noise_freq = data & 0x1F;
-                self.echo_readonly = data & 0x20 != 0;
-                self.mute = data & 0x40 != 0;
-                self.reset = data & 0x80 != 0;
-            }
-            0x7C => {
-                // ENDX: se limpia siempre al escribir
-                for v in self.voices.iter_mut() {
-                    v.end = false;
-                }
-                self.reg[0x7C] = 0;
-            }
-            0x0D => self.efb = data as i8, // EFB
-            0x2D => {
-                // PMON (la voz 0 no puede modularse)
-                for (n, v) in self.voices.iter_mut().enumerate() {
-                    v.modulate = data & (1 << n) != 0;
-                }
-                self.voices[0].modulate = false;
-            }
-            0x3D => {
-                // NON
-                for (n, v) in self.voices.iter_mut().enumerate() {
-                    v.noise = data & (1 << n) != 0;
-                }
-            }
-            0x4D => {
-                // EON
-                for (n, v) in self.voices.iter_mut().enumerate() {
-                    v.echo = data & (1 << n) != 0;
-                }
-            }
-            0x5D => self.dir = data,          // DIR
-            0x6D => self.echo_page_reg = data, // ESA
-            0x7D => self.echo_delay = data & 0x0F, // EDL
-            _ => {}
-        }
-        let n = ((address >> 4) & 7) as usize;
-        match address & 0x0F {
-            0x00 => self.voices[n].volume[0] = data as i8, // VxVOLL
-            0x01 => self.voices[n].volume[1] = data as i8, // VxVOLR
-            0x02 => self.voices[n].pitch = (self.voices[n].pitch & 0x3F00) | data as u16, // VxPITCHL
-            0x03 => self.voices[n].pitch = (self.voices[n].pitch & 0x00FF) | ((data as u16 & 0x3F) << 8), // VxPITCHH
-            0x04 => self.voices[n].source = data, // VxSRCN
-            0x05 => self.voices[n].adsr0 = data,  // VxADSR1
-            0x06 => self.voices[n].adsr1 = data,  // VxADSR2
-            0x07 => self.voices[n].gain = data,   // VxGAIN
-            0x0F => self.fir[n] = data as i8,     // FIRx
-            _ => {}
-        }
-    }
-
-    /// Reinicia el estado interno (voces, eco, contador) conservando los 128 registros.
-    pub fn restore_registers(&mut self, regs: &[u8; REGISTERS]) {
-        let gaussian = self.gaussian;
-        *self = Self::new();
-        self.gaussian = gaussian;
-        for (addr, &v) in regs.iter().enumerate() {
-            self.write(addr as u8, v);
-        }
-        for v in self.voices.iter_mut() {
-            v.keyon = false;
-            v.keyoff = false;
-            v.keyoff_latch = false;
-            v.keyon_delay = 0;
-            v.end = false;
-        }
-        self.reg[0x7C] = 0;
-    }
-
-    // ---------------------------------------------------------------- contadores
-    fn counter_poll(&self, rate: u32) -> bool {
-        if rate == 0 {
-            return false;
-        }
-        let i = rate as usize & 0x1F;
-        (self.counter as u32 + COUNTER_OFFSET[i] as u32) % COUNTER_RATE[i] as u32 == 0
-    }
-
-    // ---------------------------------------------------------------- envolvente
-    fn envelope_run(&self, v: &mut Voice, adsr0: u8) {
-        let mut envelope = v.envelope;
-
-        if v.env_mode == EnvMode::Release {
-            envelope -= 0x8;
-            if envelope < 0 {
-                envelope = 0;
-            }
-            v.envelope = envelope;
+    pub fn write(&mut self, addr: u8, v: u8) {
+        if addr >= 0x80 {
             return;
         }
-
-        let mut rate: u32;
-        let mut env_data: u8 = v.adsr1;
-        if adsr0 & 0x80 != 0 {
-            // modo ADSR
-            if v.env_mode >= EnvMode::Decay {
-                envelope -= 1;
-                envelope -= envelope >> 8;
-                rate = (env_data & 0x1F) as u32;
-                if v.env_mode == EnvMode::Decay {
-                    rate = ((adsr0 >> 4) & 7) as u32 * 2 + 16;
-                }
-            } else {
-                // ataque
-                rate = ((adsr0 & 0x0F) as u32) * 2 + 1;
-                envelope += if rate < 31 { 0x20 } else { 0x400 };
-            }
+        if addr == 0x7C {
+            self.regs[0x7C] = 0; // cualquier escritura borra ENDX
         } else {
-            // modo GAIN
-            env_data = v.gain;
-            let mode = env_data >> 5;
-            if mode < 4 {
-                envelope = (env_data as i32) << 4;
-                rate = 31;
-            } else {
-                rate = (env_data & 0x1F) as u32;
-                if mode == 4 {
-                    envelope -= 0x20; // bajada lineal
-                } else if mode < 6 {
-                    envelope -= 1; // bajada exponencial
-                    envelope -= envelope >> 8;
-                } else {
-                    envelope += 0x20; // subida lineal
-                    if mode > 6 && v.env_internal >= 0x600 {
-                        envelope += 0x8 - 0x20; // subida de dos tramos
-                    }
-                }
-            }
-        }
-
-        if (envelope >> 8) == (env_data >> 5) as i32 && v.env_mode == EnvMode::Decay {
-            v.env_mode = EnvMode::Sustain;
-        }
-        v.env_internal = envelope;
-
-        if envelope as u32 > 0x7FF {
-            envelope = if envelope < 0 { 0 } else { 0x7FF };
-            if v.env_mode == EnvMode::Attack {
-                v.env_mode = EnvMode::Decay;
-            }
-        }
-
-        if self.counter_poll(rate) {
-            v.envelope = envelope;
+            self.regs[addr as usize] = v;
         }
     }
 
-    // ---------------------------------------------------------------- BRR
-    fn brr_decode(&self, v: &mut Voice, ram: &[u8], header: u8) {
-        let base = v.brr_address;
-        let b0 = ram[base.wrapping_add(v.brr_offset as u16) as usize] as u32;
-        let b1 = ram[base.wrapping_add(v.brr_offset as u16).wrapping_add(1) as usize] as u32;
-        let mut nybbles = (b0 << 8) | b1;
-
-        let filter = (header >> 2) & 3;
-        let scale = (header >> 4) as u32;
-
-        for _ in 0..4 {
-            let mut s = ((nybbles as u16 as i16) >> 12) as i32;
-            nybbles = (nybbles << 4) & 0xFFFF;
-
-            if scale <= 12 {
-                s = (s << scale) >> 1;
-            } else {
-                s &= !0x7FF;
-            }
-
-            let mut off = v.buffer_offset as i32 - 1;
-            if off < 0 {
-                off = 11;
-            }
-            let p1 = v.buffer[off as usize] as i32;
-            off -= 1;
-            if off < 0 {
-                off = 11;
-            }
-            let p2 = (v.buffer[off as usize] as i32) >> 1;
-
-            match filter {
-                0 => {}
-                1 => {
-                    s += p1 >> 1;
-                    s += (-p1) >> 5;
-                }
-                2 => {
-                    s += p1;
-                    s -= p2;
-                    s += p2 >> 4;
-                    s += (p1 * -3) >> 6;
-                }
-                _ => {
-                    s += p1;
-                    s -= p2;
-                    s += (p1 * -13) >> 7;
-                    s += (p2 * 3) >> 4;
-                }
-            }
-
-            let s = clamp16(s);
-            let doubled = (s * 2) as i16;
-            v.buffer[v.buffer_offset as usize] = doubled;
-            v.buffer_offset += 1;
-            if v.buffer_offset >= 12 {
-                v.buffer_offset = 0;
-            }
-        }
+    fn key_on(&mut self, i: usize, ram: &[u8]) {
+        let dir = (self.regs[0x5D] as usize) << 8;
+        let srcn = self.regs[i * 16 + 4] as usize;
+        let e = (dir + srcn * 4) & 0xFFFF;
+        let start = ram[e] as u16 | (ram[(e + 1) & 0xFFFF] as u16) << 8;
+        let mut v = Voice::new();
+        v.active = true;
+        v.env_state = Env::Attack;
+        v.addr = start;
+        v.hdr = ram[start as usize];
+        v.block = decode_block(ram, start, &mut v.p1, &mut v.p2);
+        self.voices[i] = v;
+        self.regs[0x7C] &= !(1 << i);
     }
 
-    // ---------------------------------------------------------------- interpolación
-    fn gaussian_interpolate(&self, v: &Voice) -> i32 {
-        let offset = ((v.gaussian_offset >> 4) & 0xFF) as usize;
-        let forward = 255 - offset;
-        let reverse = offset;
-        let mut o = (v.buffer_offset as usize + (v.gaussian_offset >> 12) as usize) % 12;
-
-        let mut out = (self.gaussian[forward] as i32 * v.buffer[o] as i32) >> 11;
-        o = (o + 1) % 12;
-        out += (self.gaussian[forward + 256] as i32 * v.buffer[o] as i32) >> 11;
-        o = (o + 1) % 12;
-        out += (self.gaussian[reverse + 256] as i32 * v.buffer[o] as i32) >> 11;
-        out = (out as i16) as i32;
-        o = (o + 1) % 12;
-        out += (self.gaussian[reverse] as i32 * v.buffer[o] as i32) >> 11;
-
-        clamp16(out) & !1
-    }
-
-    // ---------------------------------------------------------------- una muestra estéreo
+    /// Una muestra estéreo (32 kHz).
     pub fn sample(&mut self, ram: &mut [u8]) -> (i16, i16) {
-        let mut main_sum = [0i32; 2];
-        let mut echo_sum = [0i32; 2];
-        let mut last_out = [0i16; 8];
-
-        for n in 0..8 {
-            let mut v = self.voices[n];
-
-            // dirección de la muestra en el directorio (inicio si KON, bucle si no)
-            let dir_addr = ((self.dir as u16) << 8).wrapping_add((v.source as u16) << 2);
-            let next_address = if v.keyon_delay != 0 {
-                read16(ram, dir_addr)
-            } else {
-                read16(ram, dir_addr.wrapping_add(2))
-            };
-
-            // pitch (con modulación de la voz anterior si PMON lo pide)
-            let mut pitch = v.pitch & 0x3FFF;
-            if v.modulate && n > 0 {
-                let prev = last_out[n - 1] as i32;
-                pitch = (pitch as i32).wrapping_add(((prev >> 5) * pitch as i32) >> 10) as u16 & 0x7FFF;
-            }
-
-            let adsr0 = v.adsr0;
-            let header = if v.keyon_delay == 5 { 0 } else { ram[v.brr_address as usize] };
-
-            if v.keyon_delay != 0 {
-                if v.keyon_delay == 5 {
-                    v.brr_address = next_address;
-                    v.brr_offset = 1;
-                    v.buffer_offset = 0;
-                }
-                v.envelope = 0;
-                v.env_internal = 0;
-                v.gaussian_offset = 0;
-                v.keyon_delay -= 1;
-                if v.keyon_delay & 3 != 0 {
-                    v.gaussian_offset = 0x4000;
-                }
-                pitch = 0;
-            }
-
-            // interpolación gaussiana
-            let mut raw = self.gaussian_interpolate(&v);
-            if v.noise {
-                raw = ((self.noise_lfsr << 1) as i16) as i32;
-            }
-
-            // envolvente
-            let out = (((raw * v.envelope) >> 11) as i16) & !1i16;
-            self.reg[(n as usize) * 0x10 + 8] = (v.envelope >> 4) as u8; // ENVX
-            self.reg[(n as usize) * 0x10 + 9] = (out >> 8) as u8; // OUTX
-
-            // silencio inmediato por fin de muestra sin bucle o reset
-            if self.reset || (header & 3) == 1 {
-                v.env_mode = EnvMode::Release;
-                v.envelope = 0;
-            }
-
-            if v.keyoff_latch {
-                v.env_mode = EnvMode::Release;
-            }
-            let keyon_now = v.keyon_latch;
-            if keyon_now {
-                v.keyon_latch = false;
-                v.keyon_delay = 5;
-                v.env_mode = EnvMode::Attack;
-            }
-
-            if v.keyon_delay == 0 {
-                self.envelope_run(&mut v, adsr0);
-            }
-
-            // decodificación BRR
-            v.looped = false;
-            if v.gaussian_offset >= 0x4000 {
-                self.brr_decode(&mut v, ram, header);
-                v.brr_offset += 2;
-                if v.brr_offset >= 9 {
-                    v.brr_address = v.brr_address.wrapping_add(9);
-                    if header & 1 != 0 {
-                        v.brr_address = next_address;
-                        v.looped = true;
-                    }
-                    v.brr_offset = 1;
-                }
-            }
-
-            let g = (v.gaussian_offset & 0x3FFF).wrapping_add(pitch);
-            v.gaussian_offset = if g > 0x7FFF { 0x7FFF } else { g };
-
-            // mezcla
-            for ch in 0..2 {
-                let amp = ((out as i32) * (v.volume[ch] as i32)) >> 7;
-                main_sum[ch] = clamp16(main_sum[ch] + amp);
-                if v.echo {
-                    echo_sum[ch] = clamp16(echo_sum[ch] + amp);
-                }
-            }
-
-            v.end |= v.looped;
-            if keyon_now {
-                v.end = false;
-            }
-
-            last_out[n] = out;
-            self.voices[n] = v;
-        }
-
-        // ENDX
-        let mut endx = 0u8;
-        for (n, v) in self.voices.iter().enumerate() {
-            if v.end {
-                endx |= 1 << n;
-            }
-        }
-        self.reg[0x7C] = endx;
-
-        // ---- eco ----
-        self.echo_history_offset = (self.echo_history_offset + 1) & 7;
-        let h_off = self.echo_history_offset as usize;
-        let addr = ((self.echo_page as u16) << 8).wrapping_add(self.echo_offset);
-
-        let s0 = (read16(ram, addr) as i16) >> 1;
-        let s1 = (read16(ram, addr.wrapping_add(2)) as i16) >> 1;
-        self.echo_history[0][h_off] = s0;
-        self.echo_history[1][h_off] = s1;
-
-        let mut input = [0i16; 2];
-        for ch in 0..2 {
-            let mut sum = 0i32;
-            for i in 0..8 {
-                let h = self.echo_history[ch][(h_off + i + 1) & 7] as i32;
-                sum += (h * (self.fir[i] as i32)) >> 6;
-            }
-            input[ch] = (clamp16(sum) as i16) & !1i16;
-        }
-        self.echo_input = input;
-
-        // ---- salida final ----
-        let mut out = [0i16; 2];
-        for ch in 0..2 {
-            let m = clamp16((main_sum[ch] * self.mvol[ch] as i32) >> 7);
-            let e = clamp16((self.echo_input[ch] as i32 * self.evol[ch] as i32) >> 7);
-            out[ch] = clamp16(m + e) as i16;
-            if self.mute {
-                out[ch] = 0;
-            }
-        }
-
-        // realimentación y escritura del eco: salida de las voces con EON + eco realimentado
-        let mut eout = [0i16; 2];
-        for ch in 0..2 {
-            let fb = (((self.echo_input[ch] as i32 * self.efb as i32) >> 7) as i16) as i32;
-            eout[ch] = (clamp16(echo_sum[ch] + fb) as i16) & !1i16;
-        }
-        if !self.echo_readonly {
-            write16(ram, addr, eout[0] as u16);
-            write16(ram, addr.wrapping_add(2), eout[1] as u16);
-        }
-
-        self.echo_page = self.echo_page_reg;
-        if self.echo_offset == 0 {
-            self.echo_length = (self.echo_delay as u16) << 11;
-        }
-        self.echo_offset = self.echo_offset.wrapping_add(4);
-        if self.echo_offset >= self.echo_length {
-            self.echo_offset = 0;
-        }
-
-        // ---- relojes de fin de muestra ----
-        self.clock_sample = !self.clock_sample;
-        if self.clock_sample {
+        let flg = self.regs[0x6C];
+        if flg & 0x80 != 0 {
             for v in self.voices.iter_mut() {
-                v.keyon_latch = v.keylatch;
-                v.keylatch = false;
-                v.keyoff_latch = v.keyoff;
+                v.active = false;
+                v.env = 0;
             }
         }
+        let kon = std::mem::take(&mut self.regs[0x4C]);
+        for i in 0..8 {
+            if kon & (1 << i) != 0 {
+                self.key_on(i, ram);
+            }
+        }
+        // ruido
+        let rate = (flg & 0x1F) as usize;
+        if RATES[rate] != 0 {
+            self.noise_cnt += 1;
+            if self.noise_cnt >= RATES[rate] {
+                self.noise_cnt = 0;
+                let fb = (self.noise ^ (self.noise >> 1)) & 1;
+                self.noise = (self.noise >> 1) | (fb << 14);
+            }
+        }
+        let noise_val = (((self.noise << 1) as i16) >> 1) as i32;
 
-        self.counter = if self.counter == 0 { COUNTER_PERIOD } else { self.counter - 1 };
+        let (koff, non, pmon, eon) = (self.regs[0x5C], self.regs[0x3D], self.regs[0x2D], self.regs[0x4D]);
+        let (mut left, mut right, mut echo_l, mut echo_r) = (0i32, 0i32, 0i32, 0i32);
+        let mut prev_out = 0i32;
 
-        if self.counter_poll(self.noise_freq as u32) {
-            let feedback = ((self.noise_lfsr << 13) ^ (self.noise_lfsr << 14)) as u16;
-            self.noise_lfsr = ((feedback & 0x4000) | (self.noise_lfsr >> 1)) & 0x7FFF;
+        for i in 0..8 {
+            let x = i * 16;
+            let mut v = self.voices[i];
+            if !v.active {
+                self.regs[x + 8] = 0;
+                self.regs[x + 9] = 0;
+                v.out = 0;
+                self.voices[i] = v;
+                prev_out = 0;
+                continue;
+            }
+            let (adsr1, adsr2, gain) = (self.regs[x + 5], self.regs[x + 6], self.regs[x + 7]);
+            v.step_env(adsr1, adsr2, gain, koff & (1 << i) != 0);
+            if !v.active {
+                self.voices[i] = v;
+                prev_out = 0;
+                continue;
+            }
+
+            let s = if non & (1 << i) != 0 {
+                noise_val
+            } else {
+                let idx = (v.counter >> 12) as i32;
+                let f = ((v.counter >> 4) & 0xFF) as usize;
+                let tap = |k: i32| -> i32 {
+                    if k >= 0 { v.block[k as usize] as i32 } else { v.prev[(3 + k) as usize] as i32 }
+                };
+                let w = &self.kernel[f];
+                let sum = w[0] * tap(idx - 3) + w[1] * tap(idx - 2) + w[2] * tap(idx - 1) + w[3] * tap(idx);
+                (sum >> 11).clamp(-32768, 32767)
+            };
+            let out = (s * v.env) >> 11;
+            v.out = out;
+            self.regs[x + 8] = (v.env >> 4) as u8;
+            self.regs[x + 9] = (out >> 7) as u8;
+
+            // avanzar la posición dentro de la muestra
+            let mut pitch = (((self.regs[x + 3] & 0x3F) as u32) << 8) | self.regs[x + 2] as u32;
+            if i > 0 && pmon & (1 << i) != 0 {
+                let factor = (prev_out >> 5) + 0x400;
+                pitch = ((pitch as i32 * factor) >> 10).clamp(0, 0x3FFF) as u32;
+            }
+            v.counter += pitch;
+            while v.counter >= 16 << 12 {
+                v.counter -= 16 << 12;
+                v.prev = [v.block[13], v.block[14], v.block[15]];
+                if v.hdr & 1 != 0 {
+                    self.regs[0x7C] |= 1 << i;
+                    if v.hdr & 2 != 0 {
+                        let dir = (self.regs[0x5D] as usize) << 8;
+                        let e = (dir + self.regs[x + 4] as usize * 4 + 2) & 0xFFFF;
+                        v.addr = ram[e] as u16 | (ram[(e + 1) & 0xFFFF] as u16) << 8;
+                    } else {
+                        v.active = false;
+                        v.env = 0;
+                        break;
+                    }
+                } else {
+                    v.addr = v.addr.wrapping_add(9);
+                }
+                v.hdr = ram[v.addr as usize];
+                v.block = decode_block(ram, v.addr, &mut v.p1, &mut v.p2);
+            }
+            self.voices[i] = v;
+            prev_out = out;
+
+            let l = (out * self.regs[x] as i8 as i32) >> 7;
+            let r = (out * self.regs[x + 1] as i8 as i32) >> 7;
+            left += l;
+            right += r;
+            if eon & (1 << i) != 0 {
+                echo_l += l;
+                echo_r += r;
+            }
+        }
+        let left = left.clamp(-32768, 32767);
+        let right = right.clamp(-32768, 32767);
+
+        // eco
+        let esa = (self.regs[0x6D] as usize) << 8;
+        let edl = (self.regs[0x7D] & 0x0F) as usize;
+        let len = if edl == 0 { 4 } else { edl * 0x800 };
+        if self.echo_pos >= len {
+            self.echo_pos = 0;
+        }
+        let a = (esa + self.echo_pos) & 0xFFFF;
+        let read16 = |ram: &[u8], at: usize| i16::from_le_bytes([ram[at & 0xFFFF], ram[(at + 1) & 0xFFFF]]) as i32;
+        self.fir_l.rotate_left(1);
+        self.fir_r.rotate_left(1);
+        self.fir_l[7] = read16(ram, a) >> 1;
+        self.fir_r[7] = read16(ram, a + 2) >> 1;
+        let (mut fl, mut fr) = (0i32, 0i32);
+        for k in 0..8 {
+            let c = self.regs[0x0F + 0x10 * k] as i8 as i32;
+            fl += self.fir_l[k] * c;
+            fr += self.fir_r[k] * c;
+        }
+        let (fl, fr) = ((fl >> 6).clamp(-32768, 32767), (fr >> 6).clamp(-32768, 32767));
+        if flg & 0x20 == 0 {
+            let efb = self.regs[0x0D] as i8 as i32;
+            let wl = (echo_l + ((fl * efb) >> 7)).clamp(-32768, 32767) as i16;
+            let wr = (echo_r + ((fr * efb) >> 7)).clamp(-32768, 32767) as i16;
+            for (k, b) in wl.to_le_bytes().iter().chain(wr.to_le_bytes().iter()).enumerate() {
+                ram[(a + k) & 0xFFFF] = *b;
+            }
+        }
+        self.echo_pos += 4;
+        if self.echo_pos >= len {
+            self.echo_pos = 0;
         }
 
-        (out[0], out[1])
+        // mezcla final
+        let vol = |r: usize| self.regs[r] as i8 as i32;
+        let ol = ((left * vol(0x0C)) >> 7) + ((fl * vol(0x2C)) >> 7);
+        let or = ((right * vol(0x1C)) >> 7) + ((fr * vol(0x3C)) >> 7);
+        if flg & 0x40 != 0 {
+            (0, 0)
+        } else {
+            (ol.clamp(-32768, 32767) as i16, or.clamp(-32768, 32767) as i16)
+        }
+    }
+
+    // ---------------------------------------------------------------- estado guardado
+    pub fn save_state(&self, w: &mut StateWriter) {
+        w.bytes(&self.regs);
+        for v in &self.voices {
+            w.bool(v.active);
+            w.u8(match v.env_state {
+                Env::Attack => 0,
+                Env::Decay => 1,
+                Env::Sustain => 2,
+                Env::Release => 3,
+            });
+            w.i32(v.env);
+            w.u32(v.env_cnt);
+            w.u16(v.addr);
+            w.u8(v.hdr);
+            for s in v.block.iter().chain(v.prev.iter()) {
+                w.i16(*s);
+            }
+            w.u32(v.counter);
+            w.i32(v.p1);
+            w.i32(v.p2);
+            w.i32(v.out);
+        }
+        w.u16(self.noise);
+        w.u32(self.noise_cnt);
+        w.u32(self.echo_pos as u32);
+        for s in self.fir_l.iter().chain(self.fir_r.iter()) {
+            w.i32(*s);
+        }
+    }
+
+    pub fn load_state(&mut self, r: &mut StateReader) {
+        r.bytes_into(&mut self.regs);
+        for v in self.voices.iter_mut() {
+            v.active = r.bool();
+            v.env_state = match r.u8() {
+                0 => Env::Attack,
+                1 => Env::Decay,
+                2 => Env::Sustain,
+                _ => Env::Release,
+            };
+            v.env = r.i32().clamp(0, 0x7FF);
+            v.env_cnt = r.u32();
+            v.addr = r.u16();
+            v.hdr = r.u8();
+            for s in v.block.iter_mut().chain(v.prev.iter_mut()) {
+                *s = r.i16();
+            }
+            v.counter = r.u32() % (16 << 12);
+            v.p1 = r.i32();
+            v.p2 = r.i32();
+            v.out = r.i32();
+        }
+        self.noise = r.u16().max(1);
+        self.noise_cnt = r.u32();
+        self.echo_pos = (r.u32() as usize) & 0xFFFF;
+        for s in self.fir_l.iter_mut().chain(self.fir_r.iter_mut()) {
+            *s = r.i32();
+        }
     }
 }
 
@@ -647,136 +440,197 @@ impl Dsp {
 mod tests {
     use super::*;
 
-    /// Prepara una muestra BRR de un solo bloque en bucle (tono constante) y activa la voz 0.
-    fn dsp_sonando() -> (Dsp, Vec<u8>) {
+    /// Voz 0 con un bloque BRR de continua (todas las muestras = 14336) que se repite en bucle.
+    fn con_voz_continua() -> (Dsp, Vec<u8>) {
         let mut ram = vec![0u8; 0x10000];
-        let mut dsp = Dsp::new();
-        dsp.write(0x6C, 0x00); // FLG: sin reset, sin silencio, eco activo
-        dsp.write(0x5D, 0x02); // DIR = $0200
-        dsp.write(0x0C, 0x7F); // MVOLL
-        dsp.write(0x1C, 0x7F); // MVOLR
-        // directorio: voz 0 -> inicio $0400, bucle $0400
-        ram[0x200] = 0x00;
-        ram[0x201] = 0x04;
-        ram[0x202] = 0x00;
-        ram[0x203] = 0x04;
-        // bloque BRR en $0400: cabecera range=8, filter=0, loop+end = 3
-        ram[0x400] = (8 << 4) | 3;
-        for b in &mut ram[0x401..0x409] {
-            *b = 0x77; // nibble +7 todo el bloque
+        ram[0x200..0x204].copy_from_slice(&[0x00, 0x03, 0x00, 0x03]); // DIR $0200: inicio y bucle en $0300
+        ram[0x300] = 0xC3; // rango 12, filtro 0, bucle + fin
+        for b in &mut ram[0x301..0x309] {
+            *b = 0x77; // nibble +7 -> (7 << 12) >> 1 = 14336
         }
-        dsp.write(0x00, 0x7F); // V0VOLL
-        dsp.write(0x01, 0x7F); // V0VOLR
-        dsp.write(0x02, 0x00); // pitch = $1000 (1.0x)
-        dsp.write(0x03, 0x10);
-        dsp.write(0x04, 0x00); // SRCN 0
-        dsp.write(0x05, 0xFF); // ADSR1: modo ADSR, ataque rápido
-        dsp.write(0x06, 0xE0); // ADSR2: sustain máximo
-        dsp.write(0x4C, 0x01); // KON voz 0
-        (dsp, ram)
+        let mut d = Dsp::new();
+        for (r, v) in [(0x6C, 0x00), (0x5D, 0x02), (0x0C, 0x7F), (0x1C, 0x7F), (0x00, 0x7F), (0x01, 0x7F), (0x02, 0x00), (0x03, 0x10), (0x04, 0x00), (0x05, 0x8F), (0x06, 0xE0)] {
+            d.write(r, v);
+        }
+        (d, ram)
     }
 
     #[test]
-    fn voz_brr_produce_audio() {
-        let (mut dsp, mut ram) = dsp_sonando();
-        let mut max = 0i16;
-        let mut nonzero = 0;
-        for _ in 0..8000 {
-            let (l, r) = dsp.sample(&mut ram);
-            assert_eq!(l, r);
-            if l != 0 {
-                nonzero += 1;
-            }
-            max = max.max(l.abs());
-        }
-        assert!(max > 1000, "debe sonar fuerte, máx={max}");
-        assert!(nonzero > 4000, "debe sonar de forma sostenida, muestras={nonzero}");
+    fn decodifica_filtros_brr() {
+        let mut ram = vec![0u8; 0x10000];
+        ram[0x100] = 0x00; // rango 0, filtro 0
+        ram[0x101] = 0x12; // nibbles 1 y 2
+        ram[0x102] = 0xF8; // -1 y -8
+        let (mut p1, mut p2) = (0, 0);
+        let b = decode_block(&ram, 0x100, &mut p1, &mut p2);
+        assert_eq!(&b[0..4], &[0, 1, -1, -4]);
+        // filtro 1 con p1 = 100 y nibble 0: 100 + ((-100) >> 4) = 93
+        ram[0x200] = 0x04;
+        ram[0x201] = 0x00;
+        let (mut p1, mut p2) = (100, 0);
+        let b = decode_block(&ram, 0x200, &mut p1, &mut p2);
+        assert_eq!(b[0], 93);
+        // rango inválido (>12): negativo -> -2048, positivo -> 0
+        ram[0x300] = 0xD0;
+        ram[0x301] = 0x8F;
+        let (mut p1, mut p2) = (0, 0);
+        let b = decode_block(&ram, 0x300, &mut p1, &mut p2);
+        assert_eq!((b[0], b[1]), (-2048, -2048));
     }
 
     #[test]
-    fn eco_retarda_y_repite_la_senal() {
-        let (mut dsp, mut ram) = dsp_sonando();
-        ram[0x400] = (8 << 4) | 1; // bloque único con fin (sin bucle): la voz dura pocas muestras
-        dsp.write(0x6D, 0x03); // ESA = $0300
-        dsp.write(0x7D, 0x01); // EDL = 1 -> 512 muestras de retardo
-        dsp.write(0x2C, 0x7F); // EVOLL
-        dsp.write(0x3C, 0x7F); // EVOLR
-        dsp.write(0x4D, 0x01); // EON: voz 0 al eco
-        for n in 0..7u8 {
-            dsp.write(0x0F + n * 0x10, 0); // FIR0..FIR6 = 0
+    fn el_kernel_conserva_la_continua() {
+        let d = Dsp::new();
+        for k in &d.kernel {
+            assert_eq!(k.iter().sum::<i32>(), 2048);
         }
-        dsp.write(0x7F, 0x40); // FIR7 = 1.0
-        dsp.write(0x0D, 0x40); // EFB = 0.5
-        let mut direct = 0i32;
-        let mut tail = 0i32;
-        let mut buffer_used = false;
-        for i in 0..4000 {
-            let (l, _) = dsp.sample(&mut ram);
-            if i < 100 {
-                direct = direct.max(l.abs() as i32);
-            }
-            if (500..1500).contains(&i) {
-                tail = tail.max(l.abs() as i32);
-            }
-            if ram[0x300..0xB00].iter().any(|&b| b != 0) {
-                buffer_used = true;
-            }
-        }
-        assert!(direct > 500, "la voz directa debe sonar (máx={direct})");
-        assert!(tail > 100, "el eco debe oírse tras la voz (máx={tail})");
-        assert!(buffer_used, "el búfer de eco en RAM debe recibir datos");
     }
 
     #[test]
-    fn silencio_con_flg_mute_o_reset() {
-        let (mut dsp, mut ram) = dsp_sonando();
-        dsp.write(0x6C, 0x40); // mute
-        for _ in 0..2000 {
-            assert_eq!(dsp.sample(&mut ram), (0, 0));
+    fn una_voz_suena_con_su_volumen() {
+        let (mut d, mut ram) = con_voz_continua();
+        d.write(0x4C, 0x01);
+        let mut last = (0, 0);
+        for _ in 0..200 {
+            last = d.sample(&mut ram);
         }
-        // reset: además apaga las voces
-        dsp.write(0x6C, 0x80);
-        for _ in 0..500 {
-            dsp.sample(&mut ram);
-        }
-        dsp.write(0x6C, 0x00);
-        let mut max = 0i16;
-        for _ in 0..2000 {
-            max = max.max(dsp.sample(&mut ram).0.abs());
-        }
-        assert_eq!(max, 0, "tras reset las voces quedan en Release");
+        // 14336 * (env 2047/2048) * (127/128) * (127/128) ~ 14.1k
+        assert!((13_800..14_300).contains(&(last.0 as i32)), "izquierda {}", last.0);
+        assert_eq!(last.0, last.1);
+        assert_eq!(d.read(0x08), 0x7F, "ENVX al máximo");
+        assert_eq!(d.read(0x7C) & 1, 1, "ENDX marca el fin de la muestra");
+        d.write(0x7C, 0xFF);
+        assert_eq!(d.read(0x7C), 0);
     }
 
     #[test]
-    fn keyon_enciende_endx_al_terminar_sin_bucle() {
-        let (mut dsp, mut ram) = dsp_sonando();
-        // fin sin bucle: cabecera con END=1 y LOOP=0 (bit 0)
-        ram[0x400] = (8 << 4) | 1;
-        let mut end = false;
-        for _ in 0..8000 {
-            dsp.sample(&mut ram);
-            if dsp.read(0x7C) & 1 != 0 {
-                end = true;
-                break;
+    fn koff_apaga_con_liberacion() {
+        let (mut d, mut ram) = con_voz_continua();
+        d.write(0x4C, 0x01);
+        for _ in 0..50 {
+            d.sample(&mut ram);
+        }
+        d.write(0x5C, 0x01);
+        let mut peak_after = 0;
+        for i in 0..400 {
+            let s = d.sample(&mut ram);
+            if i > 300 {
+                peak_after = peak_after.max((s.0 as i32).abs());
             }
         }
-        assert!(end, "ENDX debe marcar el fin de la muestra");
-        assert_eq!(dsp.read(0x7C) & 1, 1);
+        assert_eq!(peak_after, 0, "tras ~256 muestras la envolvente llega a cero");
     }
 
     #[test]
-    fn registros_de_voz_se_leen_y_escriben() {
-        let mut dsp = Dsp::new();
-        dsp.write(0x12, 0x34);
-        dsp.write(0x13, 0x12);
-        assert_eq!(dsp.read(0x12), 0x34);
-        dsp.write(0x10, 0xF0);
-        assert_eq!(dsp.read(0x10), 0xF0);
-        // PITCH de la voz 1 = $1234
-        dsp.write(0x12, 0x34);
-        dsp.write(0x13, 0x12);
-        // ENDX se limpia al escribir
-        dsp.write(0x7C, 0xFF);
-        assert_eq!(dsp.read(0x7C), 0);
+    fn mute_y_reset_dan_silencio() {
+        let (mut d, mut ram) = con_voz_continua();
+        d.write(0x4C, 0x01);
+        d.write(0x6C, 0x40);
+        for _ in 0..20 {
+            assert_eq!(d.sample(&mut ram), (0, 0));
+        }
+        d.write(0x6C, 0x80);
+        d.sample(&mut ram);
+        d.write(0x6C, 0x00);
+        assert_eq!(d.sample(&mut ram), (0, 0), "reset detuvo las voces");
+    }
+
+    #[test]
+    fn decaimiento_se_detiene_en_el_nivel_de_sostenimiento() {
+        let (mut d, mut ram) = con_voz_continua();
+        d.write(0x05, 0xFF); // ataque rápido, decaimiento rápido
+        d.write(0x06, 0x60); // nivel de sostenimiento 3, tasa 0 (se mantiene)
+        d.write(0x4C, 0x01);
+        for _ in 0..3000 {
+            d.sample(&mut ram);
+        }
+        assert_eq!(d.voices[0].env >> 8, 3);
+    }
+
+    #[test]
+    fn modo_gain_directo() {
+        let (mut d, mut ram) = con_voz_continua();
+        d.write(0x05, 0x00); // sin ADSR
+        d.write(0x07, 0x20); // GAIN directo = 0x20 << 4 = 512 (1/4 del máximo)
+        d.write(0x4C, 0x01);
+        let mut last = 0;
+        for _ in 0..50 {
+            last = d.sample(&mut ram).0 as i32;
+        }
+        assert!((3_400..3_700).contains(&last), "con un cuarto de envolvente: {last}");
+    }
+
+    #[test]
+    fn el_tono_cambia_la_velocidad() {
+        // bloque con una rampa: la posición avanza el doble con tono $2000
+        let (mut d, mut ram) = con_voz_continua();
+        d.write(0x03, 0x20);
+        d.write(0x4C, 0x01);
+        for _ in 0..8 {
+            d.sample(&mut ram);
+        }
+        // 8 muestras a 2.0 = 16 posiciones: ya dio una vuelta al bloque (ENDX)
+        assert_eq!(d.read(0x7C) & 1, 1);
+        let (mut d2, mut ram2) = con_voz_continua();
+        d2.write(0x4C, 0x01);
+        for _ in 0..8 {
+            d2.sample(&mut ram2);
+        }
+        assert_eq!(d2.read(0x7C) & 1, 0, "a velocidad 1.0 todavía no");
+    }
+
+    #[test]
+    fn el_ruido_suena_y_cambia() {
+        let (mut d, mut ram) = con_voz_continua();
+        d.write(0x3D, 0x01); // NON voz 0
+        d.write(0x6C, 0x1F); // tasa de ruido máxima
+        d.write(0x4C, 0x01);
+        let v: Vec<i16> = (0..200).map(|_| d.sample(&mut ram).0).collect();
+        let distintos: std::collections::HashSet<_> = v.iter().collect();
+        assert!(distintos.len() > 20, "el ruido debe variar");
+    }
+
+    #[test]
+    fn el_eco_escribe_su_buffer() {
+        let (mut d, mut ram) = con_voz_continua();
+        for (r, v) in [(0x4D, 0x01), (0x6D, 0x40), (0x7D, 0x01), (0x0D, 0x00), (0x2C, 0x40), (0x3C, 0x40), (0x6C, 0x00)] {
+            d.write(r, v);
+        }
+        d.write(0x7F, 0x40); // FIR: última toma (la más nueva)
+        d.write(0x4C, 0x01);
+        for _ in 0..300 {
+            d.sample(&mut ram);
+        }
+        assert!(ram[0x4000..0x4200].iter().any(|&b| b != 0), "debe escribir en $4000");
+        // con la escritura de eco desactivada no toca la RAM
+        let (mut d, mut ram) = con_voz_continua();
+        for (r, v) in [(0x4D, 0x01), (0x6D, 0x40), (0x7D, 0x01), (0x6C, 0x20)] {
+            d.write(r, v);
+        }
+        d.write(0x4C, 0x01);
+        for _ in 0..300 {
+            d.sample(&mut ram);
+        }
+        assert!(ram[0x4000..0x4200].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn estado_ida_y_vuelta_continua_igual() {
+        let (mut a, mut ram_a) = con_voz_continua();
+        a.write(0x4C, 0x01);
+        for _ in 0..100 {
+            a.sample(&mut ram_a);
+        }
+        let mut w = StateWriter::new();
+        a.save_state(&mut w);
+        let data = w.into_inner();
+        let mut b = Dsp::new();
+        let mut r = StateReader::new(&data);
+        b.load_state(&mut r);
+        assert!(r.finish().is_ok());
+        let mut ram_b = ram_a.clone();
+        for _ in 0..200 {
+            assert_eq!(a.sample(&mut ram_a), b.sample(&mut ram_b));
+        }
     }
 }

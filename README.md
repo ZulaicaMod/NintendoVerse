@@ -7,7 +7,7 @@ sin navegador). Cada consola es un crate que implementa `emu_core::Console`; la 
 crates/
   emu-core/       trait Console + Button + Variant (contrato común de todas las consolas)
   nes-core/       NES: cartucho + mappers, bus, CPU 6502, PPU, APU, modelos NTSC/PAL/Dendy
-  snes-core/      SNES (beta): cartucho LoROM/HiROM, CPU 65816, bus + DMA/HDMA, PPU, APU (SPC700) + DSP de audio
+  snes-core/      SNES (beta): cartucho LoROM/HiROM, CPU 65816, bus + DMA/HDMA, PPU, audio SPC700 + DSP
   nintendoverse/  la aplicación: ruleta, mosaico, biblioteca, reproductor, audio, mando, ajustes
 ```
 
@@ -72,21 +72,21 @@ Hecho, con tests (ROMs sintéticas escritas a mano, no hace falta ninguna ROM co
   indirecto, repetición), temporizadores H/V, lectura automática y manual de mandos, tiempos de acceso rápido/lento.
 - **PPU:** VRAM/OAM/CGRAM, modos 0–4 y 7, sprites (todos los tamaños, giros, prioridades), ventanas, mathcolor
   (suma/resta/mitad, subpantalla o color fijo), brillo.
-- **SPC700 + DSP de audio:** CPU completa, ROM de arranque, puertos y temporizadores (un programa subido por
-  los puertos como lo hace un juego real se ejecuta bien). El S-DSP genera sonido estéreo a 32 kHz:
-  8 voces con muestras BRR (decodificación con filtros), interpolación gaussiana, envolventes ADSR/GAIN,
-  modulación de pitch, ruido, eco con filtro FIR y volúmenes principales.
+- **Audio (SPC700 + DSP):** CPU completa, ROM de arranque, puertos y temporizadores; DSP con 8 voces BRR, envolventes
+  ADSR/GAIN, modulación de tono, ruido, eco con FIR y volúmenes, en estéreo a 32 kHz. Un programa subido por los puertos
+  como lo hace un juego real se ejecuta y suena (hay un test de extremo a extremo). La interpolación es una campana
+  gaussiana calculada, no la tabla exacta del chip: el timbre es muy parecido pero no idéntico.
 - **Estados guardados:** 8 espacios, igual que NES.
 
-Pendiente (en este orden sugerido): modos 5/6 (alta resolución), offset-per-tile (modos 2/4/6), mosaico,
-EXTBG del modo 7, límites de sprites por línea, guardar la SRAM de batería en disco (`.srm`), chips de
-cartucho (SA-1, Super FX, DSP-1…) y tiempos exactos de ciclo.
+Pendiente (en este orden sugerido): afinar el DSP contra la tabla exacta del chip, modos 5/6
+(alta resolución), offset-per-tile (modos 2/4/6), mosaico, EXTBG del modo 7, límites de sprites por línea,
+guardar la SRAM de batería en disco (`.srm`), chips de cartucho (SA-1, Super FX, DSP-1…) y tiempos exactos de ciclo.
 Los mandos usan X, Y, L y R además de A/B/Start/Select (teclas por defecto: S, A, D, C).
 
 ## Sin ventana (pruebas)
 ```bash
 nintendoverse run juego.nes --frames 600 --screenshot captura.ppm --wav audio.wav --region pal
-nintendoverse run juego.sfc --frames 120 --screenshot captura.ppm --wav audio.wav
+nintendoverse run juego.sfc --frames 120 --screenshot captura.ppm
 nintendoverse run juego.sfc --frames 60 --save-state estado.bin      # y luego: --load-state estado.bin
 nintendoverse --version                                              # NintendoVerse 1.8-beta
 ```

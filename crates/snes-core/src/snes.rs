@@ -4,7 +4,7 @@
 use emu_core::{Button, Console, StateReader, StateWriter, Variant};
 
 use crate::{
-    apu::{self, Apu},
+    apu::Apu,
     cartridge::{Cartridge, Region, RomInfo},
     cpu::{Bus, Cpu},
     ppu::{self, Ppu},
@@ -741,10 +741,7 @@ impl Console for Snes {
     }
 
     fn audio_rate(&self) -> u32 {
-        match self.bus.region {
-            Region::Ntsc => apu::dsp_rate(MASTER_HZ),
-            Region::Pal => apu::dsp_rate(MASTER_HZ_PAL),
-        }
+        32_000
     }
 
     fn audio_channels(&self) -> usize {
@@ -752,7 +749,7 @@ impl Console for Snes {
     }
 
     fn drain_audio(&mut self, out: &mut Vec<f32>) {
-        self.bus.apu.drain_audio(out);
+        out.extend(self.bus.apu.samples.drain(..).map(|s| s as f32 / 32768.0));
     }
 
     fn set_button(&mut self, player: usize, button: Button, pressed: bool) {
@@ -804,7 +801,7 @@ impl Console for Snes {
 
     fn save_state(&self) -> Option<Vec<u8>> {
         let mut w = StateWriter::new();
-        w.bytes(b"SNS1");
+        w.bytes(b"SNS2");
         w.u8(if self.bus.region == Region::Pal { 1 } else { 0 });
         self.cpu.save_state(&mut w);
         self.bus.save_state(&mut w);
@@ -813,8 +810,10 @@ impl Console for Snes {
 
     fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
         let mut r = StateReader::new(data);
-        if r.bytes_vec(8) != b"SNS1" {
-            return Err("Este estado guardado no es de SNES".into());
+        match r.bytes_vec(8).as_slice() {
+            b"SNS2" => {}
+            b"SNS1" => return Err("Este estado se guardó antes de agregar el sonido del SNES; guarda uno nuevo".into()),
+            _ => return Err("Este estado guardado no es de SNES".into()),
         }
         let region = if r.u8() == 1 { Region::Pal } else { Region::Ntsc };
         // Se carga sobre una copia: si el archivo está dañado, la consola queda como estaba.
@@ -1045,90 +1044,6 @@ mod tests {
         assert!(a.load_state(&snap).is_ok());
     }
 
-    /// Programa SPC700 que configura el DSP (FLG, DIR, volumen, voz 0 con BRR en bucle) y se queda en bucle.
-    fn programa_dsp() -> Vec<u8> {
-        fn mov_dsp(reg: u8, val: u8) -> [u8; 6] {
-            // MOV $F2,#reg ; MOV $F3,#val
-            [0x8F, reg, 0xF2, 0x8F, val, 0xF3]
-        }
-        let mut p = Vec::new();
-        p.extend(mov_dsp(0x6C, 0x20)); // FLG: sin reset, sin silencio, eco desactivado
-        p.extend(mov_dsp(0x5D, 0x04)); // DIR = $0400
-        p.extend(mov_dsp(0x0C, 0x7F)); // MVOLL
-        p.extend(mov_dsp(0x1C, 0x7F)); // MVOLR
-        p.extend(mov_dsp(0x00, 0x7F)); // V0VOLL
-        p.extend(mov_dsp(0x01, 0x7F)); // V0VOLR
-        p.extend(mov_dsp(0x02, 0x00)); // pitch = $1000 (1.0x)
-        p.extend(mov_dsp(0x03, 0x10));
-        p.extend(mov_dsp(0x04, 0x00)); // SRCN 0
-        p.extend(mov_dsp(0x05, 0xFF)); // ADSR1
-        p.extend(mov_dsp(0x06, 0xE0)); // ADSR2
-        p.extend(mov_dsp(0x4C, 0x01)); // KON voz 0
-        p.extend([0x2F, 0xFE]); // BRA -2
-        p
-    }
-
-    #[test]
-    fn el_dsp_suena_a_traves_de_la_consola() {
-        let mut a = Asm::default();
-        a.spin();
-        let mut s = Snes::new(&rom(&a, &[], None, None)).unwrap();
-        frames(&mut s, 2);
-
-        let prog = programa_dsp();
-        {
-            let apu = &mut s.bus.apu;
-            for _ in 0..20 {
-                apu.run(21 * 400);
-                if apu.cpu_read(0) == 0xAA {
-                    break;
-                }
-            }
-            assert_eq!((apu.cpu_read(0), apu.cpu_read(1)), (0xAA, 0xBB), "la IPL no arrancó");
-            // subir el programa a $0200 por los puertos
-            apu.cpu_write(2, 0x00);
-            apu.cpu_write(3, 0x02);
-            apu.cpu_write(1, 0x01);
-            apu.cpu_write(0, 0xCC);
-            apu.run(21 * 400);
-            assert_eq!(apu.cpu_read(0), 0xCC);
-            for (i, &b) in prog.iter().enumerate() {
-                apu.cpu_write(1, b);
-                apu.cpu_write(0, i as u8);
-                apu.run(21 * 400);
-                assert_eq!(apu.cpu_read(0), i as u8, "byte {i} sin confirmar");
-            }
-            // directorio de muestras y bloque BRR (tono constante en bucle)
-            apu.ram[0x400..0x404].copy_from_slice(&[0x00, 0x05, 0x00, 0x05]);
-            apu.ram[0x500] = 0x83; // range 8, filtro 0, END+LOOP
-            for b in &mut apu.ram[0x501..0x509] {
-                *b = 0x77;
-            }
-            // ejecutar en $0200
-            apu.cpu_write(2, 0x00);
-            apu.cpu_write(3, 0x02);
-            apu.cpu_write(1, 0x00);
-            apu.cpu_write(0, prog.len() as u8 + 1);
-            apu.run(21 * 400);
-        }
-        assert_eq!(s.audio_channels(), 2);
-        assert!(s.audio_rate() > 30_000 && s.audio_rate() < 33_000);
-
-        let mut sink = Vec::new();
-        s.drain_audio(&mut sink); // descartar lo anterior al arranque
-        let mut audio = Vec::new();
-        for _ in 0..20 {
-            s.run_frame();
-            s.drain_audio(&mut audio);
-        }
-        assert!(audio.len() > 10_000 * 2, "muestras insuficientes: {}", audio.len());
-        assert_eq!(audio.len() % 2, 0, "estéreo intercalado");
-        let max = audio.iter().fold(0f32, |m, v| m.max(v.abs()));
-        let nonzero = audio.iter().filter(|v| v.abs() > 0.001).count();
-        assert!(max > 0.02, "el audio de la consola debe sonar (máx={max})");
-        assert!(nonzero > 5_000, "debe ser sonido sostenido ({nonzero} muestras)");
-    }
-
     #[test]
     fn reiniciar_vuelve_al_principio() {
         let mut s = Snes::new(&rom_con_fondo()).unwrap();
@@ -1137,5 +1052,108 @@ mod tests {
         assert_eq!(s.cpu.pc, 0x8000);
         frames(&mut s, 2);
         assert_eq!(px(&s, 0, 0), 0x00FF00);
+    }
+
+    // ---------------------------------------------------------------- audio
+    /// Sube `data` a la RAM del SPC700 con el protocolo de la ROM de arranque (como un juego real).
+    fn spc_upload(s: &mut Snes, addr: u16, data: &[u8]) {
+        let apu = &mut s.bus.apu;
+        apu.cpu_write(2, addr as u8);
+        apu.cpu_write(3, (addr >> 8) as u8);
+        apu.cpu_write(1, 1);
+        apu.cpu_write(0, 0xCC);
+        apu.run(21 * 300);
+        assert_eq!(apu.cpu_read(0), 0xCC);
+        for (i, &b) in data.iter().enumerate() {
+            apu.cpu_write(1, b);
+            apu.cpu_write(0, i as u8);
+            apu.run(21 * 300);
+            assert_eq!(apu.cpu_read(0), i as u8, "byte {i} sin confirmar");
+        }
+    }
+
+    fn spc_execute(s: &mut Snes, addr: u16, last_index: u8) {
+        let apu = &mut s.bus.apu;
+        apu.cpu_write(2, addr as u8);
+        apu.cpu_write(3, (addr >> 8) as u8);
+        apu.cpu_write(1, 0);
+        apu.cpu_write(0, last_index.wrapping_add(2));
+        apu.run(21 * 400);
+    }
+
+    #[test]
+    fn un_programa_del_spc700_hace_sonar_el_dsp() {
+        let mut a = Asm::default();
+        a.spin();
+        let mut s = Snes::new(&rom(&a, &[], None, None)).unwrap();
+        frames(&mut s, 1); // la ROM de arranque del SPC700 avisa $AA/$BB
+        assert_eq!((s.bus.apu.cpu_read(0), s.bus.apu.cpu_read(1)), (0xAA, 0xBB));
+
+        // programa del SPC700: escribe la muestra BRR en RAM, configura el DSP y toca la voz 0
+        let mut code: Vec<u8> = Vec::new();
+        let ram_byte = |code: &mut Vec<u8>, addr: u16, v: u8| {
+            code.extend([0xE8, v, 0xC5, addr as u8, (addr >> 8) as u8]); // MOV A,#v ; MOV !addr,A
+        };
+        for (i, v) in [0x00u8, 0x03, 0x00, 0x03].iter().enumerate() {
+            ram_byte(&mut code, 0x0200 + i as u16, *v); // tabla DIR
+        }
+        ram_byte(&mut code, 0x0300, 0xC3); // rango 12, filtro 0, bucle + fin
+        for i in 0..4 {
+            ram_byte(&mut code, 0x0301 + i, 0x77); // 8 muestras positivas
+            ram_byte(&mut code, 0x0305 + i, 0x88); // 8 muestras negativas -> onda cuadrada
+        }
+        for (reg, v) in [(0x6C, 0x00), (0x5D, 0x02), (0x0C, 0x7F), (0x1C, 0x7F), (0x00, 0x60), (0x01, 0x30), (0x02, 0x00), (0x03, 0x10), (0x04, 0x00), (0x05, 0x8F), (0x06, 0xE0), (0x4C, 0x01)] {
+            code.extend([0xE8, reg, 0xC4, 0xF2, 0xE8, v, 0xC4, 0xF3]); // MOV $F2,reg ; MOV $F3,v
+        }
+        code.extend([0x2F, 0xFE]); // BRA -2
+        spc_upload(&mut s, 0x0400, &code);
+        spc_execute(&mut s, 0x0400, code.len() as u8 - 1);
+
+        let mut sink = Vec::new();
+        frames(&mut s, 1);
+        s.drain_audio(&mut sink); // descarta lo anterior
+        sink.clear();
+        frames(&mut s, 3);
+        s.drain_audio(&mut sink);
+
+        assert_eq!(s.audio_channels(), 2);
+        assert_eq!(s.audio_rate(), 32_000);
+        let per_frame = sink.len() as f64 / 2.0 / 3.0;
+        assert!((520.0..545.0).contains(&per_frame), "muestras por cuadro: {per_frame}");
+        let (l, r): (Vec<f32>, Vec<f32>) = (sink.iter().step_by(2).copied().collect(), sink.iter().skip(1).step_by(2).copied().collect());
+        let (max, min) = (l.iter().cloned().fold(f32::MIN, f32::max), l.iter().cloned().fold(f32::MAX, f32::min));
+        assert!(max > 0.2 && min < -0.2, "debe ser una onda con picos: {min}..{max}");
+        let cruces = l.windows(2).filter(|w| (w[0] > 0.0) != (w[1] > 0.0)).count();
+        assert!((190..=210).contains(&cruces), "2 kHz cruza cero 4000 veces/s: {cruces} en 0,05 s");
+        // volumen izquierdo $60 y derecho $30: la derecha es la mitad
+        let (pl, pr) = (max.max(-min), r.iter().fold(0f32, |m, x| m.max(x.abs())));
+        assert!((pr / pl - 0.5).abs() < 0.05, "relación D/I = {}", pr / pl);
+    }
+
+    #[test]
+    fn el_estado_guarda_el_sonido_y_sigue_igual() {
+        let mut a = Asm::default();
+        a.spin();
+        let r = rom(&a, &[], None, None);
+        let mut s = Snes::new(&r).unwrap();
+        frames(&mut s, 1);
+        let mut sink = Vec::new();
+        frames(&mut s, 2);
+        s.drain_audio(&mut sink);
+        let snap = s.save_state().unwrap();
+        frames(&mut s, 2);
+        let mut a_audio = Vec::new();
+        s.drain_audio(&mut a_audio);
+        let mut b = Snes::new(&r).unwrap();
+        b.load_state(&snap).unwrap();
+        frames(&mut b, 2);
+        let mut b_audio = Vec::new();
+        b.drain_audio(&mut b_audio);
+        assert_eq!(a_audio, b_audio);
+        // los estados de la versión sin sonido dan un mensaje claro
+        let mut viejo = StateWriter::new();
+        viejo.bytes(b"SNS1");
+        let e = b.load_state(&viejo.into_inner()).unwrap_err();
+        assert!(e.contains("antes de agregar el sonido"), "{e}");
     }
 }

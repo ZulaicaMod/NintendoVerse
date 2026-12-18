@@ -1,6 +1,6 @@
 //! Subsistema de audio: CPU Sony SPC700, 64 KB de RAM, ROM de arranque (IPL), cuatro
-//! puertos y tres temporizadores hacia la CPU principal, y el DSP de sonido (voces BRR,
-//! envolventes, ruido y eco).
+//! puertos hacia la CPU principal y tres temporizadores.
+//! El DSP (dsp.rs) produce una muestra estéreo cada 32 ciclos del SPC700 (32 kHz).
 
 use emu_core::{StateReader, StateWriter};
 
@@ -42,16 +42,10 @@ const FP: u8 = 0x20;
 const FV: u8 = 0x40;
 const FN: u8 = 0x80;
 
-/// Ciclos maestros del SNES por ciclo del SPC700 (21,477 MHz / 1,024 MHz ≈ 21).
-const MASTER_PER_SPC: i64 = 21;
-
-/// El DSP genera una muestra estéreo cada 32 ciclos del SPC700 (32 kHz).
-pub const SPC_CYCLES_PER_DSP_SAMPLE: u32 = 32;
-
-/// Frecuencia real de salida del DSP para un reloj maestro dado.
-pub fn dsp_rate(master_hz: f64) -> u32 {
-    (master_hz / (MASTER_PER_SPC as f64 * SPC_CYCLES_PER_DSP_SAMPLE as f64)).round() as u32
-}
+/// Ciclos maestros del SNES por ciclo del SPC700 (21,477 MHz / 1,024 MHz = 20,974), en milésimas.
+const MASTER_PER_SPC_X1000: i64 = 20_974;
+/// Tope de audio acumulado sin que nadie lo recoja (2 segundos estéreo).
+const MAX_PENDING: usize = 32_000 * 2 * 2;
 
 #[derive(Clone, Copy, Default)]
 struct Timer {
@@ -94,9 +88,9 @@ pub struct Apu {
     control: u8,
     dsp_addr: u8,
     pub dsp: Dsp,
-    /// Muestras estéreo intercaladas (L, R) pendientes de entregar al frontend.
-    pub samples: Vec<f32>,
-    dsp_credit: u32,
+    /// Audio listo (L, R, L, R…) a 32 kHz.
+    pub samples: Vec<i16>,
+    dsp_div: u32,
     timers: [Timer; 3],
     pub ipl_on: bool,
     halted: bool,
@@ -111,7 +105,7 @@ impl Default for Apu {
 
 impl Apu {
     pub fn new() -> Self {
-        Self {
+        let a = Self {
             ram: vec![0; 0x10000],
             a: 0,
             x: 0,
@@ -123,18 +117,15 @@ impl Apu {
             out_ports: [0; 4],
             control: 0x80,
             dsp_addr: 0,
-            dsp: {
-                let mut d = Dsp::new();
-                d.write(0x6C, 0xE0); // FLG: reset + silencio + eco desactivado
-                d
-            },
+            dsp: Dsp::new(),
             samples: Vec::new(),
-            dsp_credit: 0,
+            dsp_div: 0,
             timers: [Timer::default(); 3],
             ipl_on: true,
             halted: false,
             credit: 0,
-        }
+        };
+        a
     }
 
     pub fn reset(&mut self) {
@@ -153,29 +144,11 @@ impl Apu {
 
     /// Avanza el SPC700 el tiempo que pasó en la CPU principal (ciclos maestros).
     pub fn run(&mut self, master: u32) {
-        self.credit += master as i64;
+        self.credit += master as i64 * 1000;
         while self.credit > 0 {
             let cycles = self.step();
-            self.credit -= cycles as i64 * MASTER_PER_SPC;
-            self.dsp_credit += cycles;
-            while self.dsp_credit >= SPC_CYCLES_PER_DSP_SAMPLE {
-                self.dsp_credit -= SPC_CYCLES_PER_DSP_SAMPLE;
-                let (l, r) = self.dsp.sample(&mut self.ram);
-                self.samples.push(l as f32 / 32768.0);
-                self.samples.push(r as f32 / 32768.0);
-            }
+            self.credit -= cycles as i64 * MASTER_PER_SPC_X1000;
         }
-        // si nadie recoge el audio, no dejar que crezca sin límite
-        if self.samples.len() > 1_048_576 {
-            let drop = self.samples.len() - 262_144;
-            self.samples.drain(..drop);
-        }
-    }
-
-    /// Vacía el búfer de audio hacia el frontend (f32 estéreo intercalado).
-    pub fn drain_audio(&mut self, out: &mut Vec<f32>) {
-        out.extend_from_slice(&self.samples);
-        self.samples.clear();
     }
 
     // ---------------------------------------------------------------- memoria
@@ -183,7 +156,7 @@ impl Apu {
         match a {
             0xF0 | 0xF1 => 0,
             0xF2 => self.dsp_addr,
-            0xF3 => self.dsp.read(self.dsp_addr & 0x7F),
+            0xF3 => self.dsp.read(self.dsp_addr),
             0xF4..=0xF7 => self.in_ports[(a - 0xF4) as usize],
             0xFD..=0xFF => {
                 let t = &mut self.timers[(a - 0xFD) as usize];
@@ -218,11 +191,7 @@ impl Apu {
                 self.control = v;
             }
             0xF2 => self.dsp_addr = v,
-            0xF3 => {
-                if self.dsp_addr < 0x80 {
-                    self.dsp.write(self.dsp_addr, v);
-                }
-            }
+            0xF3 => self.dsp.write(self.dsp_addr, v),
             0xF4..=0xF7 => self.out_ports[(a - 0xF4) as usize] = v,
             0xFA..=0xFC => self.timers[(a - 0xFA) as usize].target = v,
             0xF0 | 0xFD..=0xFF => {}
@@ -352,18 +321,31 @@ impl Apu {
     // ---------------------------------------------------------------- ejecución
     /// Ejecuta una instrucción y devuelve los ciclos del SPC700 que tardó.
     pub fn step(&mut self) -> u32 {
-        for (i, t) in self.timers.iter_mut().enumerate() {
-            let _ = (i, t); // los temporizadores avanzan abajo con los ciclos de la instrucción
-        }
         if self.halted {
-            self.tick_timers(2);
+            self.advance(2);
             return 2;
         }
         let op = self.f8();
         let mut cycles = CYCLES[op as usize] as u32;
         self.exec(op, &mut cycles);
-        self.tick_timers(cycles);
+        self.advance(cycles);
         cycles
+    }
+
+    /// Temporizadores y DSP avanzan con los ciclos que tardó la instrucción.
+    fn advance(&mut self, cycles: u32) {
+        self.tick_timers(cycles);
+        self.dsp_div += cycles;
+        while self.dsp_div >= 32 {
+            self.dsp_div -= 32;
+            let (l, r) = self.dsp.sample(&mut self.ram);
+            self.samples.push(l);
+            self.samples.push(r);
+        }
+        if self.samples.len() > MAX_PENDING {
+            let excess = self.samples.len() - MAX_PENDING;
+            self.samples.drain(..excess);
+        }
     }
 
     fn tick_timers(&mut self, cycles: u32) {
@@ -917,7 +899,8 @@ impl Apu {
         w.u16(self.pc);
         w.bytes(&self.in_ports);
         w.bytes(&self.out_ports);
-        w.bytes(&self.dsp.reg);
+        self.dsp.save_state(w);
+        w.u32(self.dsp_div);
         for t in &self.timers {
             w.bool(t.enabled);
             w.u8(t.target);
@@ -942,11 +925,9 @@ impl Apu {
         self.pc = r.u16();
         r.bytes_into(&mut self.in_ports);
         r.bytes_into(&mut self.out_ports);
-        let mut regs = [0u8; 128];
-        r.bytes_into(&mut regs);
-        self.dsp.restore_registers(&regs);
+        self.dsp.load_state(r);
+        self.dsp_div = r.u32() % 32;
         self.samples.clear();
-        self.dsp_credit = 0;
         for t in self.timers.iter_mut() {
             t.enabled = r.bool();
             t.target = r.u8();
