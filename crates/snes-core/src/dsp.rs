@@ -286,8 +286,6 @@ impl Dsp {
         for v in self.voices.iter_mut() {
             v.keyon = false;
             v.keyoff = false;
-            v.keylatch = false;
-            v.keyon_latch = false;
             v.keyoff_latch = false;
             v.keyon_delay = 0;
             v.end = false;
