@@ -7,6 +7,7 @@ use crate::apu::Apu;
 use crate::cartridge::Cartridge;
 use crate::ppu::Ppu;
 use crate::region::Region;
+use emu_core::{StateReader, StateWriter};
 
 /// Control estándar de NES: bits A,B,Select,Start,Up,Down,Left,Right (LSB primero).
 #[derive(Default, Clone)]
@@ -74,6 +75,42 @@ impl Bus {
 
     pub fn region(&self) -> Region {
         self.region
+    }
+
+    pub fn save_state(&self, w: &mut StateWriter) {
+        w.bytes(&self.ram);
+        for c in &self.controllers {
+            w.u8(c.state);
+            w.u8(c.shift);
+            w.bool(c.strobe);
+        }
+        w.bool(self.nmi_pending);
+        w.u32(self.dma_stall);
+        w.u32(self.instr_cycles);
+        w.u32(self.instr_done);
+        w.u32(self.ppu_acc);
+        self.cart.save_state(w);
+        self.ppu.save_state(w);
+        self.apu.save_state(w);
+    }
+
+    /// La región ya debe estar puesta (PPU y APU se recrean con ella).
+    pub fn load_state(&mut self, r: &mut StateReader) -> Result<(), String> {
+        r.bytes_into(&mut self.ram);
+        for c in self.controllers.iter_mut() {
+            c.state = r.u8();
+            c.shift = r.u8();
+            c.strobe = r.bool();
+        }
+        self.nmi_pending = r.bool();
+        self.dma_stall = r.u32();
+        self.instr_cycles = r.u32();
+        self.instr_done = r.u32();
+        self.ppu_acc = r.u32();
+        self.cart.load_state(r)?;
+        self.ppu.load_state(r);
+        self.apu.load_state(r);
+        Ok(())
     }
 
     /// Cambia de modelo: recrea PPU y APU con los tiempos de la nueva región.

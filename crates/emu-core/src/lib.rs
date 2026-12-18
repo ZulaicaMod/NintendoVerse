@@ -1,6 +1,12 @@
 //! Contrato común para todas las consolas. Los frontends (web, escritorio)
 //! solo conocen este trait, así que agregar SNES, GB, etc. no los modifica.
 
+pub mod state;
+pub use state::{StateReader, StateWriter};
+
+/// Cantidad de espacios para guardar partida por juego.
+pub const STATE_SLOTS: usize = 8;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Button {
     A, B, X, Y, L, R, Z,
@@ -51,5 +57,19 @@ pub trait Console: Send {
     /// Cambia de modelo/región (reinicia la consola). false si no existe.
     fn set_variant(&mut self, _id: &str) -> bool {
         false
+    }
+
+    // ---- estados guardados (8 espacios por juego) ----
+    /// ¿Este núcleo sabe guardar y cargar su estado?
+    fn supports_state(&self) -> bool {
+        false
+    }
+    /// Foto completa de la consola (sin la ROM).
+    fn save_state(&self) -> Option<Vec<u8>> {
+        None
+    }
+    /// Restaura una foto hecha con `save_state` del mismo juego.
+    fn load_state(&mut self, _data: &[u8]) -> Result<(), String> {
+        Err("Esta consola aún no admite estados guardados".into())
     }
 }

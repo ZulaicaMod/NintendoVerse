@@ -8,20 +8,23 @@ use serde::{Deserialize, Serialize};
 use crate::keys;
 
 /// Botón del control → bit de la máscara de entrada que entiende el reproductor.
-pub const PAD_BITS: [(&str, u16); 8] = [
+pub const PAD_BITS: [(&str, u16); 12] = [
     ("Up", 16), ("Down", 32), ("Left", 64), ("Right", 128),
     ("A", 1), ("B", 2), ("Select", 4), ("Start", 8),
+    ("X", 256), ("Y", 512), ("L", 1024), ("R", 2048),
 ];
 
-pub const PAD_LABELS: [(&str, &str); 8] = [
+pub const PAD_LABELS: [(&str, &str); 12] = [
     ("Up", "Arriba"), ("Down", "Abajo"), ("Left", "Izquierda"), ("Right", "Derecha"),
     ("A", "Botón A"), ("B", "Botón B"), ("Select", "Select"), ("Start", "Start"),
+    ("X", "Botón X (SNES)"), ("Y", "Botón Y (SNES)"), ("L", "Gatillo L (SNES)"), ("R", "Gatillo R (SNES)"),
 ];
 
 fn default_keys() -> HashMap<String, String> {
     [
         ("Up", "ArrowUp"), ("Down", "ArrowDown"), ("Left", "ArrowLeft"), ("Right", "ArrowRight"),
         ("A", "X"), ("B", "Z"), ("Select", "Backspace"), ("Start", "Enter"),
+        ("X", "S"), ("Y", "A"), ("L", "D"), ("R", "C"),
     ]
     .into_iter()
     .map(|(a, b)| (a.to_string(), b.to_string()))

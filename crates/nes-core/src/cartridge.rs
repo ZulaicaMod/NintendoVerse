@@ -2,6 +2,7 @@
 
 use crate::mapper::{self, Mapper};
 use crate::region::Region;
+use emu_core::{StateReader, StateWriter};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mirroring {
@@ -135,6 +136,28 @@ impl Cartridge {
             header_mirroring: h.mirroring,
             mapper,
         })
+    }
+
+    pub fn save_state(&self, w: &mut StateWriter) {
+        w.u16(self.mapper_id);
+        w.u32(self.prg_rom.len() as u32);
+        w.bytes(&self.prg_ram);
+        if self.chr_is_ram {
+            w.bytes(&self.chr);
+        }
+        self.mapper.save(w);
+    }
+
+    pub fn load_state(&mut self, r: &mut StateReader) -> Result<(), String> {
+        if r.u16() != self.mapper_id || r.u32() as usize != self.prg_rom.len() {
+            return Err("Este estado guardado es de otro juego".into());
+        }
+        r.bytes_into(&mut self.prg_ram);
+        if self.chr_is_ram {
+            r.bytes_into(&mut self.chr);
+        }
+        self.mapper.load(r);
+        Ok(())
     }
 
     pub fn mirroring(&self) -> Mirroring {

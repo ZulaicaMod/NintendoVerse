@@ -6,6 +6,7 @@ use std::{fs::File, io::Read, path::Path};
 
 use emu_core::Console;
 use nes_core::Nes;
+use snes_core::Snes;
 
 /// Crea una consola lista para jugar a partir de los bytes de la ROM.
 pub type CoreFactory = fn(&[u8]) -> Result<Box<dyn Console>, String>;
@@ -49,6 +50,10 @@ fn nes_factory(data: &[u8]) -> Result<Box<dyn Console>, String> {
     Ok(Box::new(Nes::new(data)?))
 }
 
+fn snes_factory(data: &[u8]) -> Result<Box<dyn Console>, String> {
+    Ok(Box::new(Snes::new(data)?))
+}
+
 pub const CONSOLES: &[ConsoleInfo] = &[
     ConsoleInfo {
         id: "nes", short: "NES", name: "Nintendo Entertainment System", maker: "Nintendo",
@@ -73,11 +78,13 @@ pub const CONSOLES: &[ConsoleInfo] = &[
     ConsoleInfo {
         id: "snes", short: "SNES", name: "Super Nintendo", maker: "Nintendo",
         tagline: "16 bits", year: "1990 (Japón) · 1991 (América)",
-        cpu: "Ricoh 5A22 (65816)", video: "PPU1 + PPU2 · 256×224",
-        description: "Modo 7, sonido de 8 canales y una de las mejores bibliotecas de la historia.",
-        extensions: &["sfc", "smc"], models: &[], features: &[],
+        cpu: "Ricoh 5A22 (65816)", video: "PPU1 + PPU2 · 256×224 (NTSC) / 239 (PAL)",
+        description: "Modo 7, sonido de 8 canales y una de las mejores bibliotecas de la historia. Emulador en BETA: ya corre la CPU, el video y los controles; el sonido todavía no.",
+        extensions: &["sfc", "smc"],
+        models: &["NTSC", "PAL"],
+        features: &["CPU 65816 completa · DMA y HDMA", "Video: modos 0–4 y 7, sprites, ventanas, mathcolor", "Procesador de audio SPC700 (sin sonido aún)", "8 estados guardados por juego"],
         colors: ((0x8D, 0x6E, 0xC9), (0x3B, 0x2A, 0x6B)),
-        core_name: None, factory: None,
+        core_name: Some("snes-core"), factory: Some(snes_factory),
     },
     ConsoleInfo {
         id: "n64", short: "N64", name: "Nintendo 64", maker: "Nintendo",

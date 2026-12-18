@@ -19,6 +19,8 @@ impl NintendoVerse {
 
         let busy = self.capturing.is_some() || self.settings_open;
         let (mut leave, mut toggle_pause, mut toggle_full, mut toggle_mute, mut reset) = (false, false, false, false, false);
+        let (mut quick_save, mut quick_load, mut pick_slot): (bool, bool, Option<usize>) = (false, false, None);
+        self.poll_state_replies();
 
         // ---- atajos ----
         if self.settings_open {
@@ -38,6 +40,20 @@ impl NintendoVerse {
                 }
                 if i.key_pressed(Key::M) && !self.settings.is_mapped(Key::M) {
                     toggle_mute = true;
+                }
+                if i.key_pressed(Key::F5) && !self.settings.is_mapped(Key::F5) {
+                    quick_save = true;
+                }
+                if i.key_pressed(Key::F7) && !self.settings.is_mapped(Key::F7) {
+                    quick_load = true;
+                }
+                for (n, k) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if i.key_pressed(k) && !self.settings.is_mapped(k) {
+                        pick_slot = Some(n);
+                    }
                 }
             });
         }
@@ -100,6 +116,10 @@ impl NintendoVerse {
                         if ui.button("Ajustes").clicked() {
                             self.settings_open = true;
                         }
+                        if ui.button("Estados").clicked() {
+                            self.slots_open = !self.slots_open;
+                            self.slots_dirty = true;
+                        }
                         if ui.button("Pantalla completa").clicked() {
                             toggle_full = true;
                         }
@@ -119,7 +139,7 @@ impl NintendoVerse {
             egui::TopBottomPanel::bottom("player_help").show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.label(
-                        RichText::new("Esc: salir · P: pausa · M: silencio · F: pantalla completa · los botones se cambian en Ajustes")
+                        RichText::new("Esc: salir · P: pausa · M: silencio · F: pantalla completa · F5/F7: guardar/cargar estado · 1-8: espacio")
                             .size(12.0)
                             .weak(),
                     );
@@ -169,6 +189,16 @@ impl NintendoVerse {
             self.settings.mute = !self.settings.mute;
             let msg = if self.settings.mute { "Silenciado" } else { "Sonido activado" };
             self.toast(msg);
+        }
+        if let Some(n) = pick_slot {
+            self.slot_sel = n;
+            self.toast(format!("Espacio {} elegido", n + 1));
+        }
+        if quick_save {
+            self.save_slot(self.slot_sel);
+        }
+        if quick_load {
+            self.load_slot(self.slot_sel);
         }
         if toggle_full {
             self.fullscreen = !self.fullscreen;

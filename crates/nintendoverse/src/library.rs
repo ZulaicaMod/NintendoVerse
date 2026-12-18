@@ -3,7 +3,7 @@
 
 use std::{
     fs::{self, File},
-    io::{self, Read},
+    io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
@@ -67,7 +67,7 @@ pub fn list_games(roms: &Path, covers: &Path, console: &ConsoleInfo) -> Vec<Game
             file: e.file_name().to_string_lossy().into_owned(),
             title: stem.replace('_', " "),
             size: meta.len(),
-            playable: console.available() && console.id != "nes",
+            playable: console.available() && !matches!(console.id, "nes" | "snes"),
             detail: if console.available() { "Listo para jugar".into() } else { "PRÓXIMAMENTE".into() },
             cover: find_cover(&cover_dir, &stem),
             path: path.clone(),
@@ -90,10 +90,33 @@ pub fn list_games(roms: &Path, covers: &Path, console: &ConsoleInfo) -> Vec<Game
                 Err(e) => game.detail = e,
             }
         }
+        if console.id == "snes" {
+            match snes_info(&path, meta.len()) {
+                Ok(info) => {
+                    game.playable = true;
+                    let sram = if info.sram_kb > 0 { format!(" · SRAM {} KB", info.sram_kb) } else { String::new() };
+                    game.detail = format!("{} · {} KB · {}{sram}", info.mapping.label(), info.rom_kb, info.region.short());
+                }
+                Err(e) => game.detail = e,
+            }
+        }
         out.push(game);
     }
     out.sort_by_key(|g| g.title.to_lowercase());
     out
+}
+
+/// Lee solo las dos posibles cabeceras de SNES (no el archivo entero).
+fn snes_info(path: &Path, len: u64) -> Result<snes_core::RomInfo, String> {
+    let skip = if len % 1024 == 512 { 512 } else { 0 };
+    let mut f = File::open(path).map_err(|_| "No se pudo leer".to_string())?;
+    let mut read_at = |at: usize| -> Vec<u8> {
+        let mut buf = vec![0u8; 0x40];
+        let ok = f.seek(SeekFrom::Start((skip + at) as u64)).is_ok() && f.read_exact(&mut buf).is_ok();
+        if ok { buf } else { Vec::new() }
+    };
+    let (lo, hi) = (read_at(snes_core::HEADER_LO), read_at(snes_core::HEADER_HI));
+    snes_core::peek(&lo, &hi, len as usize)
 }
 
 /// Copia un archivo a `roms/<consola>/`, detectando la consola automáticamente.

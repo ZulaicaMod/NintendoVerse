@@ -4,6 +4,7 @@
 
 use crate::cartridge::{Cartridge, Mirroring};
 use crate::region::Region;
+use emu_core::{StateReader, StateWriter};
 
 pub const WIDTH: usize = 256;
 pub const HEIGHT: usize = 240;
@@ -133,6 +134,78 @@ impl Ppu {
             frame_complete: false,
             framebuffer: vec![0; WIDTH * HEIGHT],
         }
+    }
+
+    pub fn save_state(&self, w: &mut StateWriter) {
+        for v in [self.ctrl, self.mask, self.status, self.oam_addr] {
+            w.u8(v);
+        }
+        w.u16(self.v);
+        w.u16(self.t);
+        w.u8(self.fine_x);
+        w.bool(self.w);
+        w.u8(self.read_buffer);
+        w.u8(self.latch);
+        w.bytes(&self.vram);
+        w.bytes(&self.palette);
+        w.bytes(&self.oam);
+        w.i16(self.scanline);
+        w.u16(self.dot);
+        w.bool(self.odd_frame);
+        for v in [self.nt_byte, self.at_byte, self.pat_lo, self.pat_hi] {
+            w.u8(v);
+        }
+        for v in [self.sh_pat_lo, self.sh_pat_hi, self.sh_at_lo, self.sh_at_hi] {
+            w.u16(v);
+        }
+        for sp in &self.sprites {
+            w.u8(sp.x);
+            w.u8(sp.attr);
+            w.u8(sp.lo);
+            w.u8(sp.hi);
+            w.bool(sp.zero);
+        }
+        w.u8(self.sprite_count as u8);
+        w.bool(self.nmi_triggered);
+        w.u32s(&self.framebuffer);
+    }
+
+    pub fn load_state(&mut self, r: &mut StateReader) {
+        self.ctrl = r.u8();
+        self.mask = r.u8();
+        self.status = r.u8();
+        self.oam_addr = r.u8();
+        self.v = r.u16();
+        self.t = r.u16();
+        self.fine_x = r.u8();
+        self.w = r.bool();
+        self.read_buffer = r.u8();
+        self.latch = r.u8();
+        r.bytes_into(&mut self.vram);
+        r.bytes_into(&mut self.palette);
+        r.bytes_into(&mut self.oam);
+        self.scanline = r.i16();
+        self.dot = r.u16();
+        self.odd_frame = r.bool();
+        self.nt_byte = r.u8();
+        self.at_byte = r.u8();
+        self.pat_lo = r.u8();
+        self.pat_hi = r.u8();
+        self.sh_pat_lo = r.u16();
+        self.sh_pat_hi = r.u16();
+        self.sh_at_lo = r.u16();
+        self.sh_at_hi = r.u16();
+        for sp in self.sprites.iter_mut() {
+            sp.x = r.u8();
+            sp.attr = r.u8();
+            sp.lo = r.u8();
+            sp.hi = r.u8();
+            sp.zero = r.bool();
+        }
+        self.sprite_count = (r.u8() as usize).min(8);
+        self.nmi_triggered = r.bool();
+        r.u32s_into(&mut self.framebuffer);
+        self.frame_complete = false;
     }
 
     // ---------- memoria de la PPU ----------

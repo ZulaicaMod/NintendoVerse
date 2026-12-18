@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/emu-core", "crates/nes-core", "crates/nintendoverse"]
+members = ["crates/emu-core", "crates/nes-core", "crates/snes-core", "crates/nintendoverse"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.8.0-beta"   # se muestra como "1.8-beta" (ver about.rs)
 edition = "2021"
 
 [profile.dev]

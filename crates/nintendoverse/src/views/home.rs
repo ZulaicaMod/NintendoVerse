@@ -96,6 +96,8 @@ impl NintendoVerse {
                 ui.label(RichText::new("Nintendo").size(30.0).strong());
                 ui.label(RichText::new("Verse").size(30.0).strong().color(RED));
             }
+            ui.add_space(6.0);
+            ui.label(RichText::new(crate::about::APP_VERSION).size(13.0).weak());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("Ajustes").clicked() {
                     self.settings_open = true;

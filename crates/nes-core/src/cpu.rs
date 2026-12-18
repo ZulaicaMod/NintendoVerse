@@ -2,6 +2,7 @@
 //! Los no oficiales se tratan como NOP de 2 ciclos y quedan en `last_unknown`.
 
 use crate::bus::Bus;
+use emu_core::{StateReader, StateWriter};
 
 pub const FLAG_C: u8 = 0x01;
 pub const FLAG_Z: u8 = 0x02;
@@ -208,6 +209,25 @@ pub struct Cpu {
 impl Cpu {
     pub fn new() -> Self {
         Self { a: 0, x: 0, y: 0, sp: 0xFD, pc: 0, p: 0x24, cycles: 0, last_unknown: None }
+    }
+
+    pub fn save_state(&self, w: &mut StateWriter) {
+        for v in [self.a, self.x, self.y, self.sp, self.p] {
+            w.u8(v);
+        }
+        w.u16(self.pc);
+        w.u64(self.cycles);
+    }
+
+    pub fn load_state(&mut self, r: &mut StateReader) {
+        self.a = r.u8();
+        self.x = r.u8();
+        self.y = r.u8();
+        self.sp = r.u8();
+        self.p = r.u8();
+        self.pc = r.u16();
+        self.cycles = r.u64();
+        self.last_unknown = None;
     }
 
     pub fn reset(&mut self, bus: &mut Bus) {

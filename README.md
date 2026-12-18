@@ -7,6 +7,7 @@ sin navegador). Cada consola es un crate que implementa `emu_core::Console`; la 
 crates/
   emu-core/       trait Console + Button + Variant (contrato común de todas las consolas)
   nes-core/       NES: cartucho + mappers, bus, CPU 6502, PPU, APU, modelos NTSC/PAL/Dendy
+  snes-core/      SNES (beta): cartucho LoROM/HiROM, CPU 65816, bus + DMA/HDMA, PPU, APU (SPC700) + DSP de audio
   nintendoverse/  la aplicación: ruleta, mosaico, biblioteca, reproductor, audio, mando, ajustes
 ```
 
@@ -37,7 +38,15 @@ La pestaña *Actions* («Ejecutables») genera los binarios de Windows, macOS y 
   También se detectan los archivos que copies a mano a esa carpeta.
 - **Juego:** Esc sale, P pausa, M silencia, F pantalla completa. Los botones se reasignan en *Ajustes*;
   por defecto: flechas, X = A, Z = B, Enter = Start, Retroceso = Select. Un mando conectado funciona solo.
-- **Ajustes:** tamaño de imagen, suavizado, FPS, volumen, modelo/región (Automático, NTSC, PAL, Dendy) y teclas.
+- **Ajustes:** ventana ancha y baja (dos columnas) que siempre cabe en la pantalla: tamaño de imagen, suavizado,
+  FPS, volumen, modelo/región (Automático, NTSC, PAL, Dendy) y teclas.
+- **Estados guardados (8 espacios por juego):** botón *Estados* en el reproductor. Cada espacio guarda miniatura, fecha
+  y la foto completa de la consola. Teclas: `1`–`8` eligen el espacio, `F5` guarda, `F7` carga. Se guardan en
+  `saves/<consola>/<juego>/slot1.nvs … slot8.nvs` (carpeta cambiable con `--saves <ruta>`). Funciona en NES y SNES.
+- **Título e icono:** la ventana se llama «NintendoVerse 1.8-beta» (constante en `about.rs`; la versión de Cargo es
+  `1.8.0-beta` y un test las mantiene iguales). El icono se detecta solo: `--icon <ruta.ico>`, o un `.ico` junto al
+  ejecutable o en `covers/` (se prefiere `nintendoverse.ico`, `icon.ico`, `app.ico`, `logo.ico`). Se usa el tamaño más
+  grande del `.ico` (reducido a 128 px como máximo) y al iniciar se imprime cuál se eligió.
 
 ## Imágenes (carpeta `covers/`)
 ```
@@ -55,9 +64,31 @@ Formatos: png, webp, jpg o jpeg. Sin imagen se muestra el nombre sobre un color.
   Se detectan por la cabecera de la ROM o por el nombre («(Europe)», «(E)»…).
 - Mappers: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3 (con IRQ por línea), 7 AxROM, 11, 66, 71.
 
+## SNES (beta)
+Hecho, con tests (ROMs sintéticas escritas a mano, no hace falta ninguna ROM comercial):
+- **Cartucho:** LoROM y HiROM, detección por cabecera/suma de control, cabecera de copiadora (512 bytes), SRAM, NTSC/PAL.
+- **CPU 65816:** los 256 opcodes, modo emulación y nativo, registros de 8/16 bits, modo decimal, MVN/MVP, NMI/IRQ.
+- **Bus:** WRAM, registros, multiplicación/división por hardware, DMA (8 canales, todos los modos), HDMA (directo,
+  indirecto, repetición), temporizadores H/V, lectura automática y manual de mandos, tiempos de acceso rápido/lento.
+- **PPU:** VRAM/OAM/CGRAM, modos 0–4 y 7, sprites (todos los tamaños, giros, prioridades), ventanas, mathcolor
+  (suma/resta/mitad, subpantalla o color fijo), brillo.
+- **SPC700 + DSP de audio:** CPU completa, ROM de arranque, puertos y temporizadores (un programa subido por
+  los puertos como lo hace un juego real se ejecuta bien). El S-DSP genera sonido estéreo a 32 kHz:
+  8 voces con muestras BRR (decodificación con filtros), interpolación gaussiana, envolventes ADSR/GAIN,
+  modulación de pitch, ruido, eco con filtro FIR y volúmenes principales.
+- **Estados guardados:** 8 espacios, igual que NES.
+
+Pendiente (en este orden sugerido): modos 5/6 (alta resolución), offset-per-tile (modos 2/4/6), mosaico,
+EXTBG del modo 7, límites de sprites por línea, guardar la SRAM de batería en disco (`.srm`), chips de
+cartucho (SA-1, Super FX, DSP-1…) y tiempos exactos de ciclo.
+Los mandos usan X, Y, L y R además de A/B/Start/Select (teclas por defecto: S, A, D, C).
+
 ## Sin ventana (pruebas)
 ```bash
 nintendoverse run juego.nes --frames 600 --screenshot captura.ppm --wav audio.wav --region pal
+nintendoverse run juego.sfc --frames 120 --screenshot captura.ppm --wav audio.wav
+nintendoverse run juego.sfc --frames 60 --save-state estado.bin      # y luego: --load-state estado.bin
+nintendoverse --version                                              # NintendoVerse 1.8-beta
 ```
 
 ## Activar una consola nueva
@@ -67,4 +98,4 @@ nintendoverse run juego.nes --frames 600 --screenshot captura.ppm --wav audio.wa
 
 ## Pendiente
 Validar la CPU con `nestest`, más mappers (206, 9/10, 5, VRC), audio de expansión del Famicom,
-y los núcleos de Game Boy, SNES, N64, GBA, GameCube, DS y Wii.
+SRAM de batería en disco (NES y SNES), y los núcleos de Game Boy, N64, GBA, GameCube, DS y Wii.

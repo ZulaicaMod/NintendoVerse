@@ -1,16 +1,19 @@
 // En Windows (versión final) no abre una ventana de consola.
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
+mod about;
 mod app;
 mod audio;
 mod cli;
 mod consoles;
 mod gamepad;
+mod icon;
 mod images;
 mod keys;
 mod library;
 mod session;
 mod settings;
+mod states;
 mod views;
 mod widgets;
 
@@ -21,6 +24,10 @@ use std::{
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
+    if matches!(args.first().map(String::as_str), Some("--version" | "-V" | "version")) {
+        println!("{}", about::window_title());
+        return Ok(());
+    }
     // Modo sin ventana, útil para pruebas: nintendoverse run juego.nes --frames 300 ...
     if args.first().map(String::as_str) == Some("run") {
         cli::run(&args[1..]);

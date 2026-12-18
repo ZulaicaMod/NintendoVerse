@@ -10,8 +10,9 @@ path = "src/main.rs"
 [dependencies]
 emu-core = { path = "../emu-core" }
 nes-core = { path = "../nes-core" }
+snes-core = { path = "../snes-core" }
 eframe = "0.29"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
 rodio = { version = "0.19", default-features = false }
 gilrs = "0.11"
 rfd = "0.14"

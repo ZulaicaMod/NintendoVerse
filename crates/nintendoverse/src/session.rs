@@ -3,6 +3,7 @@
 //! directo al dispositivo de sonido.
 
 use std::{
+    collections::VecDeque,
     sync::{
         atomic::{AtomicBool, AtomicU16, Ordering},
         Arc, Mutex,
@@ -32,6 +33,19 @@ const BUTTONS: [(u16, Button); 13] = [
     (1 << 12, Button::Z),
 ];
 
+/// Pedido de estado guardado que viaja al hilo de emulación.
+enum StateCmd {
+    Save(usize),
+    Load(usize, Vec<u8>),
+}
+
+/// Respuesta del hilo de emulación.
+pub enum StateReply {
+    Saved { slot: usize, payload: Vec<u8>, rgba: Vec<u8>, w: usize, h: usize },
+    Loaded(usize),
+    Failed(String),
+}
+
 struct Shot {
     seq: u64,
     rgba: Vec<u8>,
@@ -44,6 +58,8 @@ struct Control {
     reset: AtomicBool,
     input: AtomicU16,
     variant: Mutex<Option<String>>,
+    cmds: Mutex<VecDeque<StateCmd>>,
+    replies: Mutex<VecDeque<StateReply>>,
 }
 
 struct Live {
@@ -56,6 +72,8 @@ pub struct Session {
     pub console_name: &'static str,
     pub width: usize,
     pub height: usize,
+    /// ¿El núcleo sabe guardar su estado?
+    pub can_state: bool,
     ctl: Arc<Control>,
     shot: Arc<Mutex<Shot>>,
     live: Arc<Mutex<Live>>,
@@ -66,6 +84,7 @@ impl Session {
     pub fn start(title: String, console: Box<dyn Console>, audio: Option<AudioSink>) -> Session {
         let (width, height) = console.resolution();
         let console_name = console.name();
+        let can_state = console.supports_state();
         let ctl = Arc::new(Control::default());
         let shot = Arc::new(Mutex::new(Shot { seq: 0, rgba: vec![0; width * height * 4] }));
         let live = Arc::new(Mutex::new(Live { measured_fps: 0.0, variant: console.variant().to_string() }));
@@ -73,7 +92,7 @@ impl Session {
         let (c2, s2, l2) = (Arc::clone(&ctl), Arc::clone(&shot), Arc::clone(&live));
         let handle = thread::spawn(move || run_loop(console, c2, s2, l2, audio, width, height));
 
-        Session { title, console_name, width, height, ctl, shot, live, handle: Some(handle) }
+        Session { title, console_name, width, height, can_state, ctl, shot, live, handle: Some(handle) }
     }
 
     pub fn set_input(&self, mask: u16) {
@@ -91,6 +110,19 @@ impl Session {
     /// Cambia de modelo/región; la consola se reinicia con los nuevos tiempos.
     pub fn set_variant(&self, id: &str) {
         *self.ctl.variant.lock().unwrap() = Some(id.to_string());
+    }
+
+    pub fn request_save(&self, slot: usize) {
+        self.ctl.cmds.lock().unwrap().push_back(StateCmd::Save(slot));
+    }
+
+    pub fn request_load(&self, slot: usize, payload: Vec<u8>) {
+        self.ctl.cmds.lock().unwrap().push_back(StateCmd::Load(slot, payload));
+    }
+
+    /// Siguiente respuesta de un guardado/carga (None si no hay).
+    pub fn poll_reply(&self) -> Option<StateReply> {
+        self.ctl.replies.lock().unwrap().pop_front()
     }
 
     /// Copia el último cuadro a `out` si es más nuevo que `last_seq`.
@@ -118,6 +150,16 @@ impl Drop for Session {
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
+    }
+}
+
+/// Framebuffer 0x00RRGGBB -> RGBA.
+fn fill_rgba(console: &dyn Console, rgba: &mut [u8], w: usize, h: usize) {
+    for (i, &px) in console.framebuffer().iter().take(w * h).enumerate() {
+        rgba[i * 4] = (px >> 16) as u8;
+        rgba[i * 4 + 1] = (px >> 8) as u8;
+        rgba[i * 4 + 2] = px as u8;
+        rgba[i * 4 + 3] = 255;
     }
 }
 
@@ -150,6 +192,40 @@ fn run_loop(
             console.reset();
         }
 
+        // estados guardados (también con el juego en pausa)
+        loop {
+            let cmd = ctl.cmds.lock().unwrap().pop_front();
+            let Some(cmd) = cmd else { break };
+            let reply = match cmd {
+                StateCmd::Save(slot) => match console.save_state() {
+                    Some(payload) => {
+                        fill_rgba(console.as_ref(), &mut rgba, w, h);
+                        StateReply::Saved { slot, payload, rgba: rgba.clone(), w, h }
+                    }
+                    None => StateReply::Failed("Esta consola aún no admite estados guardados".into()),
+                },
+                StateCmd::Load(slot, data) => match console.load_state(&data) {
+                    Ok(()) => {
+                        samples.clear();
+                        console.drain_audio(&mut samples);
+                        samples.clear();
+                        fill_rgba(console.as_ref(), &mut rgba, w, h);
+                        {
+                            let mut g = shot.lock().unwrap();
+                            g.seq += 1;
+                            g.rgba.copy_from_slice(&rgba);
+                        }
+                        frame_time = Duration::from_secs_f64(1.0 / console.fps());
+                        next = Instant::now();
+                        live.lock().unwrap().variant = console.variant().to_string();
+                        StateReply::Loaded(slot)
+                    }
+                    Err(e) => StateReply::Failed(e),
+                },
+            };
+            ctl.replies.lock().unwrap().push_back(reply);
+        }
+
         let mask = ctl.input.load(Ordering::Relaxed);
         for (bit, button) in BUTTONS {
             console.set_button(0, button, mask & bit != 0);
@@ -163,12 +239,7 @@ fn run_loop(
 
         console.run_frame();
 
-        for (i, &px) in console.framebuffer().iter().take(w * h).enumerate() {
-            rgba[i * 4] = (px >> 16) as u8;
-            rgba[i * 4 + 1] = (px >> 8) as u8;
-            rgba[i * 4 + 2] = px as u8;
-            rgba[i * 4 + 3] = 255;
-        }
+        fill_rgba(console.as_ref(), &mut rgba, w, h);
         samples.clear();
         console.drain_audio(&mut samples);
         if let Some(a) = &audio {

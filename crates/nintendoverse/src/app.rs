@@ -11,6 +11,7 @@ use eframe::egui::{self, Color32, RichText};
 use emu_core::Console;
 
 use crate::{
+    about, icon,
     audio::{AudioOut, AudioSink},
     consoles::{self, CONSOLES},
     gamepad::Pads,
@@ -24,7 +25,20 @@ use crate::{
 pub struct Dirs {
     pub roms: PathBuf,
     pub covers: PathBuf,
+    pub saves: PathBuf,
     pub config: PathBuf,
+}
+
+/// Juego en curso (para ubicar sus espacios de guardado).
+pub struct CurrentGame {
+    pub console_id: &'static str,
+    pub file: String,
+}
+
+/// Miniatura y fecha de un espacio ocupado.
+pub struct SlotView {
+    pub tex: egui::TextureHandle,
+    pub timestamp: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -71,6 +85,13 @@ pub struct NintendoVerse {
     pub tex_smooth: bool,
     pub paused: bool,
     pub fullscreen: bool,
+    pub current: Option<CurrentGame>,
+
+    // estados guardados (8 espacios)
+    pub slots_open: bool,
+    pub slot_sel: usize,
+    pub slots: Vec<Option<SlotView>>,
+    pub slots_dirty: bool,
 
     // varios
     pub images: ImageCache,
@@ -87,20 +108,29 @@ pub fn launch(args: &[String]) -> eframe::Result<()> {
     let dirs = Dirs {
         roms: crate::arg_value(args, "--roms").map(PathBuf::from).unwrap_or_else(|| base.join("roms")),
         covers: crate::arg_value(args, "--covers").map(PathBuf::from).unwrap_or_else(|| base.join("covers")),
+        saves: crate::arg_value(args, "--saves").map(PathBuf::from).unwrap_or_else(|| base.join("saves")),
         config: base.join("config.json"),
     };
     if let Err(e) = library::ensure_dirs(&dirs.roms, &dirs.covers) {
         eprintln!("No se pudieron crear las carpetas de juegos y portadas: {e}");
     }
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([940.0, 600.0])
-            .with_title("NintendoVerse"),
-        ..Default::default()
-    };
-    eframe::run_native("NintendoVerse", options, Box::new(move |cc| Ok(Box::new(NintendoVerse::new(cc, dirs)))))
+    // Título "NintendoVerse 1.8-beta" e icono (.ico) si hay uno disponible.
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([940.0, 600.0])
+        .with_title(about::window_title());
+    let icon_file = icon::find(crate::arg_value(args, "--icon").as_deref(), &[base.as_path(), dirs.covers.as_path()]);
+    match icon_file.as_deref().map(|p| (p, icon::load(p))) {
+        Some((p, Some(data))) => {
+            eprintln!("Icono de ventana: {} ({}×{})", p.display(), data.width, data.height);
+            viewport = viewport.with_icon(data);
+        }
+        Some((p, None)) => eprintln!("No se pudo leer el icono {}", p.display()),
+        None => {}
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    eframe::run_native(about::APP_NAME, options, Box::new(move |cc| Ok(Box::new(NintendoVerse::new(cc, dirs)))))
 }
 
 fn apply_theme(ctx: &egui::Context) {
@@ -159,6 +189,11 @@ impl NintendoVerse {
             tex_smooth: false,
             paused: false,
             fullscreen: false,
+            current: None,
+            slots_open: false,
+            slot_sel: 0,
+            slots: (0..emu_core::STATE_SLOTS).map(|_| None).collect(),
+            slots_dirty: false,
             images: ImageCache::new(),
             pads: Pads::new(),
             settings_open: false,
@@ -279,6 +314,9 @@ impl NintendoVerse {
         }
 
         self.session = Some(Session::start(game.title.clone(), emu, sink.clone()));
+        self.current = Some(CurrentGame { console_id: c.id, file: game.file.clone() });
+        self.slots_open = false;
+        self.slots_dirty = true;
         self.sink = sink;
         self.frame_tex = None;
         self.frame_buf.clear();
@@ -289,6 +327,8 @@ impl NintendoVerse {
 
     pub fn stop_game(&mut self, ctx: &egui::Context) {
         self.session = None; // al soltarla se detiene el hilo de emulación
+        self.current = None;
+        self.slots_open = false;
         if let Some(s) = self.sink.take() {
             s.close();
         }
@@ -420,13 +460,15 @@ impl eframe::App for NintendoVerse {
             self.rescan();
         }
 
-        let (pad_mask, nav) = self.pads.poll();
+        let snes_layout = self.screen == Screen::Player && self.current.as_ref().is_some_and(|c| c.console_id == "snes");
+        let (pad_mask, nav) = self.pads.poll(snes_layout);
         match self.screen {
             Screen::Home => self.home_ui(ctx, &nav),
             Screen::Library => self.library_ui(ctx, &nav),
             Screen::Player => self.player_ui(ctx, pad_mask),
         }
         self.settings_window(ctx);
+        self.slots_window(ctx);
         self.draw_overlays(ctx);
 
         if let Some(sink) = &self.sink {

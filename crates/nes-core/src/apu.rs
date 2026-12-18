@@ -3,6 +3,7 @@
 
 use crate::cartridge::Cartridge;
 use crate::region::Region;
+use emu_core::{StateReader, StateWriter};
 
 pub const SAMPLE_RATE: u32 = 48_000;
 
@@ -39,6 +40,23 @@ struct Envelope {
 }
 
 impl Envelope {
+    fn save(&self, w: &mut StateWriter) {
+        w.bool(self.start);
+        w.bool(self.looping);
+        w.bool(self.constant);
+        w.u8(self.volume);
+        w.u8(self.divider);
+        w.u8(self.decay);
+    }
+    fn load(&mut self, r: &mut StateReader) {
+        self.start = r.bool();
+        self.looping = r.bool();
+        self.constant = r.bool();
+        self.volume = r.u8();
+        self.divider = r.u8();
+        self.decay = r.u8();
+    }
+
     fn clock(&mut self) {
         if self.start {
             self.start = false;
@@ -81,6 +99,39 @@ struct Pulse {
 }
 
 impl Pulse {
+    fn save(&self, w: &mut StateWriter) {
+        w.bool(self.enabled);
+        w.u8(self.duty);
+        w.u8(self.seq);
+        w.u16(self.timer);
+        w.u16(self.period);
+        self.env.save(w);
+        w.u8(self.len);
+        w.bool(self.halt);
+        w.bool(self.sweep_enabled);
+        w.u8(self.sweep_period);
+        w.bool(self.sweep_negate);
+        w.u8(self.sweep_shift);
+        w.bool(self.sweep_reload);
+        w.u8(self.sweep_divider);
+    }
+    fn load(&mut self, r: &mut StateReader) {
+        self.enabled = r.bool();
+        self.duty = r.u8() & 3;
+        self.seq = r.u8() & 7;
+        self.timer = r.u16();
+        self.period = r.u16();
+        self.env.load(r);
+        self.len = r.u8();
+        self.halt = r.bool();
+        self.sweep_enabled = r.bool();
+        self.sweep_period = r.u8();
+        self.sweep_negate = r.bool();
+        self.sweep_shift = r.u8() & 7;
+        self.sweep_reload = r.bool();
+        self.sweep_divider = r.u8();
+    }
+
     fn new(ch: u8) -> Self {
         Self {
             ch,
@@ -195,6 +246,29 @@ struct Triangle {
 }
 
 impl Triangle {
+    fn save(&self, w: &mut StateWriter) {
+        w.bool(self.enabled);
+        w.bool(self.control);
+        w.u8(self.linear_reload_val);
+        w.u8(self.linear);
+        w.bool(self.linear_reload);
+        w.u16(self.period);
+        w.u16(self.timer);
+        w.u8(self.seq);
+        w.u8(self.len);
+    }
+    fn load(&mut self, r: &mut StateReader) {
+        self.enabled = r.bool();
+        self.control = r.bool();
+        self.linear_reload_val = r.u8();
+        self.linear = r.u8();
+        self.linear_reload = r.bool();
+        self.period = r.u16();
+        self.timer = r.u16();
+        self.seq = r.u8() & 31;
+        self.len = r.u8();
+    }
+
     fn new() -> Self {
         Self {
             enabled: false,
@@ -273,6 +347,27 @@ struct Noise {
 }
 
 impl Noise {
+    fn save(&self, w: &mut StateWriter) {
+        w.bool(self.enabled);
+        self.env.save(w);
+        w.bool(self.halt);
+        w.bool(self.mode);
+        w.u8(self.period_idx);
+        w.u16(self.timer);
+        w.u16(self.shift);
+        w.u8(self.len);
+    }
+    fn load(&mut self, r: &mut StateReader) {
+        self.enabled = r.bool();
+        self.env.load(r);
+        self.halt = r.bool();
+        self.mode = r.bool();
+        self.period_idx = r.u8() & 15;
+        self.timer = r.u16();
+        self.shift = r.u16().max(1);
+        self.len = r.u8();
+    }
+
     fn new() -> Self {
         Self { enabled: false, env: Envelope::default(), halt: false, mode: false, period_idx: 0, timer: 0, shift: 1, len: 0 }
     }
@@ -340,6 +435,42 @@ struct Dmc {
 }
 
 impl Dmc {
+    fn save(&self, w: &mut StateWriter) {
+        w.bool(self.irq_enable);
+        w.bool(self.looping);
+        w.u8(self.rate_idx);
+        w.u16(self.timer);
+        w.u8(self.level);
+        w.u16(self.addr_reg);
+        w.u16(self.len_reg);
+        w.u16(self.cur_addr);
+        w.u16(self.remaining);
+        w.bool(self.buffer.is_some());
+        w.u8(self.buffer.unwrap_or(0));
+        w.u8(self.shift);
+        w.u8(self.bits_left);
+        w.bool(self.silence);
+        w.bool(self.irq_flag);
+    }
+    fn load(&mut self, r: &mut StateReader) {
+        self.irq_enable = r.bool();
+        self.looping = r.bool();
+        self.rate_idx = r.u8() & 15;
+        self.timer = r.u16();
+        self.level = r.u8() & 0x7F;
+        self.addr_reg = r.u16();
+        self.len_reg = r.u16();
+        self.cur_addr = r.u16();
+        self.remaining = r.u16();
+        let has = r.bool();
+        let b = r.u8();
+        self.buffer = has.then_some(b);
+        self.shift = r.u8();
+        self.bits_left = r.u8().clamp(1, 8);
+        self.silence = r.bool();
+        self.irq_flag = r.bool();
+    }
+
     fn new() -> Self {
         Self {
             irq_enable: false,
@@ -437,6 +568,15 @@ struct HighPass {
 }
 
 impl HighPass {
+    fn save(&self, w: &mut StateWriter) {
+        w.f32(self.prev_in);
+        w.f32(self.prev_out);
+    }
+    fn load(&mut self, r: &mut StateReader) {
+        self.prev_in = r.f32();
+        self.prev_out = r.f32();
+    }
+
     fn new(fc: f32) -> Self {
         let rc = 1.0 / (2.0 * std::f32::consts::PI * fc);
         let dt = 1.0 / SAMPLE_RATE as f32;
@@ -457,6 +597,13 @@ struct LowPass {
 }
 
 impl LowPass {
+    fn save(&self, w: &mut StateWriter) {
+        w.f32(self.prev);
+    }
+    fn load(&mut self, r: &mut StateReader) {
+        self.prev = r.f32();
+    }
+
     fn new(fc: f32) -> Self {
         let rc = 1.0 / (2.0 * std::f32::consts::PI * fc);
         let dt = 1.0 / SAMPLE_RATE as f32;
@@ -497,6 +644,45 @@ pub struct Apu {
 }
 
 impl Apu {
+    pub fn save_state(&self, w: &mut StateWriter) {
+        self.pulse[0].save(w);
+        self.pulse[1].save(w);
+        self.triangle.save(w);
+        self.noise.save(w);
+        self.dmc.save(w);
+        w.bool(self.mode5);
+        w.bool(self.irq_inhibit);
+        w.u32(self.fc_cycle);
+        w.bool(self.frame_irq);
+        w.bool(self.odd);
+        w.f64(self.phase);
+        w.f32(self.acc);
+        w.u32(self.acc_n);
+        self.hp1.save(w);
+        self.hp2.save(w);
+        self.lp.save(w);
+    }
+
+    pub fn load_state(&mut self, r: &mut StateReader) {
+        self.pulse[0].load(r);
+        self.pulse[1].load(r);
+        self.triangle.load(r);
+        self.noise.load(r);
+        self.dmc.load(r);
+        self.mode5 = r.bool();
+        self.irq_inhibit = r.bool();
+        self.fc_cycle = r.u32();
+        self.frame_irq = r.bool();
+        self.odd = r.bool();
+        self.phase = r.f64();
+        self.acc = r.f32();
+        self.acc_n = r.u32();
+        self.hp1.load(r);
+        self.hp2.load(r);
+        self.lp.load(r);
+        self.samples.clear();
+    }
+
     pub fn new(region: Region) -> Self {
         let mut pulse_table = [0.0f32; 31];
         for n in 1..31 {

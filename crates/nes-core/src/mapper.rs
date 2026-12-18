@@ -6,6 +6,7 @@
 //!             11 Color Dreams, 66 GxROM, 71 Camerica.
 
 use crate::cartridge::Mirroring;
+use emu_core::{StateReader, StateWriter};
 
 pub trait Mapper: Send {
     /// Offset dentro de `prg_rom` para una dirección CPU en $8000-$FFFF.
@@ -22,6 +23,31 @@ pub trait Mapper: Send {
     fn scanline(&mut self) {}
     fn irq_pending(&self) -> bool {
         false
+    }
+    /// Registros internos para el estado guardado.
+    fn save(&self, _w: &mut StateWriter) {}
+    fn load(&mut self, _r: &mut StateReader) {}
+}
+
+fn mir_save(w: &mut StateWriter, m: Option<Mirroring>) {
+    w.u8(match m {
+        None => 255,
+        Some(Mirroring::Horizontal) => 0,
+        Some(Mirroring::Vertical) => 1,
+        Some(Mirroring::FourScreen) => 2,
+        Some(Mirroring::SingleLow) => 3,
+        Some(Mirroring::SingleHigh) => 4,
+    });
+}
+
+fn mir_load(r: &mut StateReader) -> Option<Mirroring> {
+    match r.u8() {
+        0 => Some(Mirroring::Horizontal),
+        1 => Some(Mirroring::Vertical),
+        2 => Some(Mirroring::FourScreen),
+        3 => Some(Mirroring::SingleLow),
+        4 => Some(Mirroring::SingleHigh),
+        _ => None,
     }
 }
 
@@ -100,6 +126,19 @@ impl Mmc1 {
 }
 
 impl Mapper for Mmc1 {
+    fn save(&self, w: &mut StateWriter) {
+        for v in [self.shift, self.count, self.control, self.chr0, self.chr1, self.prg] {
+            w.u8(v);
+        }
+    }
+    fn load(&mut self, r: &mut StateReader) {
+        self.shift = r.u8();
+        self.count = r.u8();
+        self.control = r.u8();
+        self.chr0 = r.u8();
+        self.chr1 = r.u8();
+        self.prg = r.u8();
+    }
     fn prg_rom_offset(&self, addr: u16) -> usize {
         let nb = banks(self.prg_len, 0x4000);
         let bank = (self.prg & 0x0F) as usize;
@@ -162,6 +201,12 @@ pub struct Uxrom {
     bank: usize,
 }
 impl Mapper for Uxrom {
+    fn save(&self, w: &mut StateWriter) {
+        w.u32(self.bank as u32);
+    }
+    fn load(&mut self, r: &mut StateReader) {
+        self.bank = r.u32() as usize;
+    }
     fn prg_rom_offset(&self, addr: u16) -> usize {
         if addr < 0xC000 {
             prg16(self.bank, self.prg_len, addr)
@@ -183,6 +228,12 @@ pub struct Cnrom {
     bank: usize,
 }
 impl Mapper for Cnrom {
+    fn save(&self, w: &mut StateWriter) {
+        w.u32(self.bank as u32);
+    }
+    fn load(&mut self, r: &mut StateReader) {
+        self.bank = r.u32() as usize;
+    }
     fn prg_rom_offset(&self, addr: u16) -> usize {
         addr as usize & 0x7FFF
     }
@@ -228,6 +279,30 @@ impl Mmc3 {
 }
 
 impl Mapper for Mmc3 {
+    fn save(&self, w: &mut StateWriter) {
+        w.u8(self.bank_select);
+        for v in self.regs {
+            w.u8(v);
+        }
+        mir_save(w, self.mirror);
+        w.u8(self.irq_latch);
+        w.u8(self.irq_counter);
+        w.bool(self.irq_reload);
+        w.bool(self.irq_enabled);
+        w.bool(self.irq_flag);
+    }
+    fn load(&mut self, r: &mut StateReader) {
+        self.bank_select = r.u8();
+        for v in self.regs.iter_mut() {
+            *v = r.u8();
+        }
+        self.mirror = mir_load(r);
+        self.irq_latch = r.u8();
+        self.irq_counter = r.u8();
+        self.irq_reload = r.bool();
+        self.irq_enabled = r.bool();
+        self.irq_flag = r.bool();
+    }
     fn prg_rom_offset(&self, addr: u16) -> usize {
         let nb = banks(self.prg_len, 0x2000);
         let slot = ((addr - 0x8000) >> 13) as usize;
@@ -316,6 +391,14 @@ pub struct Axrom {
     high: bool,
 }
 impl Mapper for Axrom {
+    fn save(&self, w: &mut StateWriter) {
+        w.u32(self.bank as u32);
+        w.bool(self.high);
+    }
+    fn load(&mut self, r: &mut StateReader) {
+        self.bank = r.u32() as usize;
+        self.high = r.bool();
+    }
     fn prg_rom_offset(&self, addr: u16) -> usize {
         prg32(self.bank, self.prg_len, addr)
     }
@@ -340,6 +423,14 @@ pub struct Latch32 {
     gxrom: bool,
 }
 impl Mapper for Latch32 {
+    fn save(&self, w: &mut StateWriter) {
+        w.u32(self.prg as u32);
+        w.u32(self.chr as u32);
+    }
+    fn load(&mut self, r: &mut StateReader) {
+        self.prg = r.u32() as usize;
+        self.chr = r.u32() as usize;
+    }
     fn prg_rom_offset(&self, addr: u16) -> usize {
         prg32(self.prg, self.prg_len, addr)
     }
@@ -364,6 +455,14 @@ pub struct Camerica {
     mirror: Option<Mirroring>,
 }
 impl Mapper for Camerica {
+    fn save(&self, w: &mut StateWriter) {
+        w.u32(self.bank as u32);
+        mir_save(w, self.mirror);
+    }
+    fn load(&mut self, r: &mut StateReader) {
+        self.bank = r.u32() as usize;
+        self.mirror = mir_load(r);
+    }
     fn prg_rom_offset(&self, addr: u16) -> usize {
         if addr < 0xC000 {
             prg16(self.bank, self.prg_len, addr)
