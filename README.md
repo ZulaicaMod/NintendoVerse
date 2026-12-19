@@ -83,6 +83,11 @@ Pendiente (en este orden sugerido): afinar el DSP contra la tabla exacta del chi
 guardar la SRAM de batería en disco (`.srm`), chips de cartucho (SA-1, Super FX, DSP-1…) y tiempos exactos de ciclo.
 Los mandos usan X, Y, L y R además de A/B/Start/Select (teclas por defecto: S, A, D, C).
 
+**Si el audio del SNES suena raro:** graba lo que emite el emulador sin pasar por la tarjeta de sonido:
+`nintendoverse run juego.sfc --frames 1800 --wav audio.wav` (30 s, estéreo a 32 kHz).
+Si el WAV suena bien, el problema está en la salida de audio de la app o del sistema; si también suena mal, es del DSP/SPC700.
+Los tests del SPC700 comparan cada instrucción y cada modo de direccionamiento contra un modelo de referencia.
+
 ## Sin ventana (pruebas)
 ```bash
 nintendoverse run juego.nes --frames 600 --screenshot captura.ppm --wav audio.wav --region pal
