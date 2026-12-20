@@ -7,6 +7,7 @@ sin navegador). Cada consola es un crate que implementa `emu_core::Console`; la 
 crates/
   emu-core/       trait Console + Button + Variant (contrato común de todas las consolas)
   nes-core/       NES: cartucho + mappers, bus, CPU 6502, PPU, APU, modelos NTSC/PAL/Dendy
+  gb-core/        Game Boy / Game Boy Color: cartuchos MBC1/2/3/5, CPU LR35902, PPU, audio de 4 canales
   snes-core/      SNES (beta): cartucho LoROM/HiROM, CPU 65816, bus + DMA/HDMA, PPU, audio SPC700 + DSP
   nintendoverse/  la aplicación: ruleta, mosaico, biblioteca, reproductor, audio, mando, ajustes
 ```
@@ -42,7 +43,7 @@ La pestaña *Actions* («Ejecutables») genera los binarios de Windows, macOS y 
   FPS, volumen, modelo/región (Automático, NTSC, PAL, Dendy) y teclas.
 - **Estados guardados (8 espacios por juego):** botón *Estados* en el reproductor. Cada espacio guarda miniatura, fecha
   y la foto completa de la consola. Teclas: `1`–`8` eligen el espacio, `F5` guarda, `F7` carga. Se guardan en
-  `saves/<consola>/<juego>/slot1.nvs … slot8.nvs` (carpeta cambiable con `--saves <ruta>`). Funciona en NES y SNES.
+  `saves/<consola>/<juego>/slot1.nvs … slot8.nvs` (carpeta cambiable con `--saves <ruta>`). Funciona en NES, SNES y Game Boy.
 - **Título e icono:** la ventana se llama «NintendoVerse 1.8-beta» (constante en `about.rs`; la versión de Cargo es
   `1.8.0-beta` y un test las mantiene iguales). El icono se detecta solo: `--icon <ruta.ico>`, o un `.ico` junto al
   ejecutable o en `covers/` (se prefiere `nintendoverse.ico`, `icon.ico`, `app.ico`, `logo.ico`). Se usa el tamaño más
@@ -88,10 +89,24 @@ Los mandos usan X, Y, L y R además de A/B/Start/Select (teclas por defecto: S, 
 Si el WAV suena bien, el problema está en la salida de audio de la app o del sistema; si también suena mal, es del DSP/SPC700.
 Los tests del SPC700 comparan cada instrucción y cada modo de direccionamiento contra un modelo de referencia.
 
+## Game Boy / Game Boy Color
+- **CPU LR35902** completa (pasa `cpu_instrs` e `instr_timing` de Blargg), temporizador, mando, puerto serie, DMA de OAM.
+- **Video:** fondo, ventana y sprites (8×8 y 8×16), STAT/LYC; en Color, paletas, bancos de VRAM/WRAM, HDMA y doble velocidad.
+  Dibuja correctamente `dmg-acid2` y `cgb-acid2`.
+- **Audio:** 2 pulsos (con barrido), onda y ruido, estéreo a 48 kHz.
+- **Cartuchos:** ROM sola, MBC1, MBC2, MBC3 (con reloj) y MBC5. No soportados: MBC6, MBC7, HuC1/HuC3 y Game Boy Camera.
+- **Modelos** (Ajustes): Game Boy Color (por defecto en cartuchos con color), Game Boy (verde) y Pocket (gris). Ver `variants()`.
+- **Partidas con pila:** la RAM del cartucho se guarda sola en `saves/gb/<juego>/battery.sav` (cada pocos segundos y al salir).
+  Los estados guardados (8 espacios) funcionan igual que en NES/SNES.
+- Pruebas opcionales con ROMs de Blargg: `GB_TEST_ROMS=/ruta cargo test -p gb-core --release`.
+  Captura sin ventana: `cargo run --release -p gb-core --example shot -- juego.gb 120 captura.ppm`.
+- Límites conocidos: tiempos por instrucción (no por acceso a memoria), sin bloqueo de VRAM/OAM, DMA de OAM instantánea, sin ROM de arranque.
+
 ## Sin ventana (pruebas)
 ```bash
 nintendoverse run juego.nes --frames 600 --screenshot captura.ppm --wav audio.wav --region pal
 nintendoverse run juego.sfc --frames 120 --screenshot captura.ppm
+nintendoverse run juego.gb --frames 120 --screenshot captura.ppm --wav audio.wav
 nintendoverse run juego.sfc --frames 60 --save-state estado.bin      # y luego: --load-state estado.bin
 nintendoverse --version                                              # NintendoVerse 1.8-beta
 ```
@@ -103,4 +118,4 @@ nintendoverse --version                                              # NintendoV
 
 ## Pendiente
 Validar la CPU con `nestest`, más mappers (206, 9/10, 5, VRC), audio de expansión del Famicom,
-SRAM de batería en disco (NES y SNES), y los núcleos de Game Boy, N64, GBA, GameCube, DS y Wii.
+SRAM de batería en disco (NES y SNES; en Game Boy ya está), y los núcleos de N64, GBA, GameCube, DS y Wii.

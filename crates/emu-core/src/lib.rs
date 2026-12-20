@@ -72,4 +72,12 @@ pub trait Console: Send {
     fn load_state(&mut self, _data: &[u8]) -> Result<(), String> {
         Err("Esta consola aún no admite estados guardados".into())
     }
+
+    // ---- RAM de batería (partidas guardadas dentro del cartucho) ----
+    /// Contenido que debe sobrevivir entre sesiones (None si el juego no tiene pila).
+    fn battery_data(&self) -> Option<Vec<u8>> {
+        None
+    }
+    /// Restaura la RAM de batería guardada en una sesión anterior.
+    fn load_battery(&mut self, _data: &[u8]) {}
 }
