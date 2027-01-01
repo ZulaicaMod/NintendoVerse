@@ -4,7 +4,7 @@
 
 [![Release v2.0.0](https://img.shields.io/badge/Release-v2.0.0-blue)](https://github.com/ZulaicaMod/NintendoVerse/releases)
 [![100% con Rust](https://img.shields.io/badge/Rust-100%25-orange)](https://www.rust-lang.org/)
-[![Windows 10 | 11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-blue)](https://www.microsoft.com/windows)
+[![Windows 10 | 11 x86 | x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-blue)](https://www.microsoft.com/windows)
 
 Emulador universal de Nintendo escrito al 100 % en Rust, aplicación nativa con ventana propia (eframe/egui, sin navegador). Cada consola es un crate independiente que implementa el trait `emu_core::Console`; la aplicación solo conoce ese contrato común.
 
