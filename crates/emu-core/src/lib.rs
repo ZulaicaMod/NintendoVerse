@@ -36,6 +36,10 @@ pub trait Console: Send {
     fn framebuffer(&self) -> &[u32];
     fn set_button(&mut self, player: usize, button: Button, pressed: bool);
 
+    /// Pantalla táctil (coordenadas 0..255, 0..191 para NDS).
+    /// Implementación por defecto: no hace nada.
+    fn set_touch(&mut self, _x: u16, _y: u16, _pressed: bool) {}
+
     // ---- audio ----
     fn audio_rate(&self) -> u32 {
         48_000
@@ -80,4 +84,15 @@ pub trait Console: Send {
     }
     /// Restaura la RAM de batería guardada en una sesión anterior.
     fn load_battery(&mut self, _data: &[u8]) {}
+
+    // ---- BIOS (solo NDS) ----
+    /// ¿Está la BIOS cargada en la consola?
+    fn bios_loaded(&self) -> bool {
+        false
+    }
+    /// Carga los datos de la BIOS (ARM9 y ARM7 concatenados o separados).
+    /// Devuelve Ok si la BIOS se cargó correctamente.
+    fn load_bios(&mut self, _arm9_data: &[u8], _arm7_data: &[u8]) -> Result<(), String> {
+        Err("Esta consola no usa BIOS".into())
+    }
 }

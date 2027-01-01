@@ -1,121 +1,121 @@
+![NintendoVerse Logo](assets/nintendoverse.png)
+
 # NintendoVerse
 
-Emulador universal de Nintendo, **100 % Rust y aplicación nativa** (ventana propia con `eframe`/`egui`,
-sin navegador). Cada consola es un crate que implementa `emu_core::Console`; la aplicación solo conoce ese trait.
+[![Release v2.0.0](https://img.shields.io/badge/Release-v2.0.0-blue)](https://github.com/ZulaicaMod/NintendoVerse/releases)
+[![100% con Rust](https://img.shields.io/badge/Rust-100%25-orange)](https://www.rust-lang.org/)
+[![Windows 10 | 11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-blue)](https://www.microsoft.com/windows)
+
+Emulador universal de Nintendo escrito al 100 % en Rust, aplicación nativa con ventana propia (eframe/egui, sin navegador). Cada consola es un crate independiente que implementa el trait `emu_core::Console`; la aplicación solo conoce ese contrato común.
+
+---
+
+## Características principales
+
+### Consolas soportadas
+| Consola | Jugadores | Estado |
+|---------|-----------|--------|
+| NES | 2 | Disponible |
+| SNES | 2 | Disponible |
+| Game Boy / Game Boy Color | 1 | Disponible |
+| Game Boy Advance | 1 | Disponible |
+
+### Pantalla principal (vista de cuadros)
+- Grid de cuadros grandes con imagen de cada consola y su logo debajo
+- Panel derecho con logo de la consola como encabezado, nombre, descripción y especificaciones
+- Navegación con flechas, WASD y Enter
+
+### Controles
+- **Jugador 1 y Jugador 2** (NES y SNES): cada jugador puede asignar sus propias teclas de forma independiente
+- **Jugador único** (Game Boy, Game Boy Color, Game Boy Advance)
+- Método de control seleccionable por jugador: Teclado o Mando
+- Reasignación completa de botones desde Ajustes → Controles
+
+### Batería del cartucho (cartridge battery)
+- Importar y exportar archivos `.sav` para juegos con memoria de batería (Game Boy, Game Boy Color, Game Boy Advance, etc.)
+- Botones "Importar batería" y "Exportar batería" en Ajustes → General
+
+### Otros controles del juego
+- **Esc / Home**: abrir ventana de salir (abre inmediatamente)
+- **O**: abrir/cerrar ventana de opciones
+- **Enter**: confirmar en diálogos
+- Durante el juego: las teclas asignadas para cada jugador funcionan de forma independiente
+
+### Ajustes
+- **General:** idioma (Español, Inglés, Alemán, Francés, Portugués, Ruso), tamaño de imagen, suavizado, FPS, volumen, importar/exportar batería
+- **Vídeo:** modelo/región (Automático, NTSC, PAL, Dendy)
+- **Audio:** volumen y silenciar
+- **Controles:** teclado y mando por emulador y jugador
+- **Acerca de:** información de NintendoVerse, desarrollador (ZulaicaMod) y enlace a GitHub
+
+### Estados guardados
+- 8 espacios por juego con miniatura y fecha
+- Funciona en NES, SNES y Game Boy
+
+---
+
+## Compilar y ejecutar
+
+### Windows (x64)
+```powershell
+cargo build --release -p nintendoverse
+.\target\release\nintendoverse.exe
+```
+
+### Ejecutar
+```bash
+cargo run --release -p nintendoverse
+```
+
+Junto al ejecutable se crean las carpetas `roms/` (juegos), `assets/covers/` (imágenes y portadas) y `config.json` (ajustes).
+
+Opciones de línea de comandos:
+- `--roms <carpeta>`: carpeta de ROMs personalizada
+- `--covers <carpeta>`: carpeta de portadas personalizada
+- `--saves <carpeta>`: carpeta de guardados personalizada
+- `--icon <ruta.ico>`: icono de ventana personalizado
+
+---
+
+## Imágenes (carpeta `assets/`)
+- `assets/nintendoverse.png`: logo de la aplicación
+- `assets/consoles/`: imágenes grandes de cada consola para el menú principal
+- `assets/covers/<id>.png`: logos de consola (nes.png, snes.png, gb.png, gba.png, etc.)
+- `assets/covers/<juego>.png`: portadas de juegos (mismo nombre que la ROM)
+
+Formatos soportados: png, webp, jpg, jpeg.
+
+---
+
+## Intro de arranque
+
+Al abrir el programa se reproduce una intro procedimental con letras cayendo y el logo de NintendoVerse sobre el letrero, todo dibujado con egui (sin depender de archivos de vídeo externos).
+
+---
+
+## Estructura del proyecto
 
 ```
 crates/
-  emu-core/       trait Console + Button + Variant (contrato común de todas las consolas)
-  nes-core/       NES: cartucho + mappers, bus, CPU 6502, PPU, APU, modelos NTSC/PAL/Dendy
-  gb-core/        Game Boy / Game Boy Color: cartuchos MBC1/2/3/5, CPU LR35902, PPU, audio de 4 canales
-  snes-core/      SNES (beta): cartucho LoROM/HiROM, CPU 65816, bus + DMA/HDMA, PPU, audio SPC700 + DSP
-  nintendoverse/  la aplicación: ruleta, mosaico, biblioteca, reproductor, audio, mando, ajustes
+  emu-core/       Trait Console + Button + Variant (contrato común)
+  nes-core/       NES: CPU 6502, PPU, APU, mappers, modelos NTSC/PAL/Dendy
+  snes-core/      SNES: CPU 65816, PPU, audio SPC700, cartuchos LoROM/HiROM
+  gb-core/        Game Boy / Game Boy Color: CPU LR35902, PPU, audio 4 canales, MBC1-5
+  gba-core/       Game Boy Advance: CPU ARM7TDMI, PPU, audio, SRAM
+  nintendoverse/  Aplicación principal: menú, reproductor, audio, ajustes, intro
 ```
 
-## Compilar y ejecutar
-```bash
-./build.sh                          # tests + compilación
-./target/release/nintendoverse      # abre la ventana
-cargo run --release -p nintendoverse
-```
-Junto al ejecutable se crean `roms/` (juegos), `covers/` (imágenes) y `config.json` (ajustes).
-Opciones: `--roms <carpeta>` y `--covers <carpeta>`.
+---
 
-### Dependencias del sistema (Linux)
-`libasound2-dev libudev-dev libgtk-3-dev libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev pkg-config`
-(en Windows y macOS no hace falta nada más).
+## Cómo contribuir
 
-### En GitHub Codespaces
-El contenedor ya trae un escritorio remoto: abre el puerto **6080** (clave `vscode`) y, en una terminal,
-`cargo run --release -p nintendoverse`. No hay tarjeta de sonido, así que el audio queda en silencio ahí.
-La pestaña *Actions* («Ejecutables») genera los binarios de Windows, macOS y Linux.
+1. Clona el repositorio
+2. Crea una rama para tu feature
+3. Implementa o mejora un núcleo de consola en `emu_core::Console`
+4. Regístralo en `crates/nintendoverse/src/consoles.rs`
+5. Envía un Pull Request
 
-## Cómo se usa
-- **Pantalla principal:** ruleta 2D horizontal (abajo), mosaico de juegos (izquierda) e información de la
-  consola (derecha). Una consola es **DISPONIBLE** solo si tiene un núcleo registrado; si no, dice **PRÓXIMAMENTE**.
-  Gira con ← →, A/D, la rueda, arrastrando, las flechas de pantalla o la cruceta del mando.
-- **Agregar juegos:** botón «Agregar ROM / ISO» (selector del sistema) o arrastrar archivos a la ventana.
-  Se copian a `roms/<consola>/` y la consola se detecta sola (por extensión y, en los `.iso`, por la cabecera del disco).
-  También se detectan los archivos que copies a mano a esa carpeta.
-- **Juego:** Esc sale, P pausa, M silencia, F pantalla completa. Los botones se reasignan en *Ajustes*;
-  por defecto: flechas, X = A, Z = B, Enter = Start, Retroceso = Select. Un mando conectado funciona solo.
-- **Ajustes:** ventana ancha y baja (dos columnas) que siempre cabe en la pantalla: tamaño de imagen, suavizado,
-  FPS, volumen, modelo/región (Automático, NTSC, PAL, Dendy) y teclas.
-- **Estados guardados (8 espacios por juego):** botón *Estados* en el reproductor. Cada espacio guarda miniatura, fecha
-  y la foto completa de la consola. Teclas: `1`–`8` eligen el espacio, `F5` guarda, `F7` carga. Se guardan en
-  `saves/<consola>/<juego>/slot1.nvs … slot8.nvs` (carpeta cambiable con `--saves <ruta>`). Funciona en NES, SNES y Game Boy.
-- **Título e icono:** la ventana se llama «NintendoVerse 1.8-beta» (constante en `about.rs`; la versión de Cargo es
-  `1.8.0-beta` y un test las mantiene iguales). El icono se detecta solo: `--icon <ruta.ico>`, o un `.ico` junto al
-  ejecutable o en `covers/` (se prefiere `nintendoverse.ico`, `icon.ico`, `app.ico`, `logo.ico`). Se usa el tamaño más
-  grande del `.ico` (reducido a 128 px como máximo) y al iniciar se imprime cuál se eligió.
+---
 
-## Imágenes (carpeta `covers/`)
-```
-covers/
-  nintendoverse.png        logo de la aplicación (reemplaza el texto del encabezado)
-  nes.png  gb.png  snes.png  n64.png  gba.png  gamecube.png  nds.png  wii.png    logos de las consolas
-  nes/Super Mario Bros.png    portada de cada juego: mismo nombre que la ROM (Super Mario Bros.nes)
-```
-Formatos: png, webp, jpg o jpeg. Sin imagen se muestra el nombre sobre un color.
-
-## NES
-- CPU 6502 con 151 opcodes oficiales y 80 no oficiales; PPU punto por punto (scroll, sprites 8×8 y 8×16, sprite 0,
-  énfasis de color); APU completo (2 pulsos, triángulo, ruido, DMC, contador de cuadros, mezclador y filtros).
-- Modelos NTSC (60 Hz), PAL (50 Hz) y Dendy: cambian el reloj, la proporción CPU/PPU, el VBlank y las tablas del audio.
-  Se detectan por la cabecera de la ROM o por el nombre («(Europe)», «(E)»…).
-- Mappers: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3 (con IRQ por línea), 7 AxROM, 11, 66, 71.
-
-## SNES (beta)
-Hecho, con tests (ROMs sintéticas escritas a mano, no hace falta ninguna ROM comercial):
-- **Cartucho:** LoROM y HiROM, detección por cabecera/suma de control, cabecera de copiadora (512 bytes), SRAM, NTSC/PAL.
-- **CPU 65816:** los 256 opcodes, modo emulación y nativo, registros de 8/16 bits, modo decimal, MVN/MVP, NMI/IRQ.
-- **Bus:** WRAM, registros, multiplicación/división por hardware, DMA (8 canales, todos los modos), HDMA (directo,
-  indirecto, repetición), temporizadores H/V, lectura automática y manual de mandos, tiempos de acceso rápido/lento.
-- **PPU:** VRAM/OAM/CGRAM, modos 0–4 y 7, sprites (todos los tamaños, giros, prioridades), ventanas, mathcolor
-  (suma/resta/mitad, subpantalla o color fijo), brillo.
-- **Audio (SPC700 + DSP):** CPU completa, ROM de arranque, puertos y temporizadores; DSP con 8 voces BRR, envolventes
-  ADSR/GAIN, modulación de tono, ruido, eco con FIR y volúmenes, en estéreo a 32 kHz. Un programa subido por los puertos
-  como lo hace un juego real se ejecuta y suena (hay un test de extremo a extremo). La interpolación es una campana
-  gaussiana calculada, no la tabla exacta del chip: el timbre es muy parecido pero no idéntico.
-- **Estados guardados:** 8 espacios, igual que NES.
-
-Pendiente (en este orden sugerido): afinar el DSP contra la tabla exacta del chip, modos 5/6
-(alta resolución), offset-per-tile (modos 2/4/6), mosaico, EXTBG del modo 7, límites de sprites por línea,
-guardar la SRAM de batería en disco (`.srm`), chips de cartucho (SA-1, Super FX, DSP-1…) y tiempos exactos de ciclo.
-Los mandos usan X, Y, L y R además de A/B/Start/Select (teclas por defecto: S, A, D, C).
-
-**Si el audio del SNES suena raro:** graba lo que emite el emulador sin pasar por la tarjeta de sonido:
-`nintendoverse run juego.sfc --frames 1800 --wav audio.wav` (30 s, estéreo a 32 kHz).
-Si el WAV suena bien, el problema está en la salida de audio de la app o del sistema; si también suena mal, es del DSP/SPC700.
-Los tests del SPC700 comparan cada instrucción y cada modo de direccionamiento contra un modelo de referencia.
-
-## Game Boy / Game Boy Color
-- **CPU LR35902** completa (pasa `cpu_instrs` e `instr_timing` de Blargg), temporizador, mando, puerto serie, DMA de OAM.
-- **Video:** fondo, ventana y sprites (8×8 y 8×16), STAT/LYC; en Color, paletas, bancos de VRAM/WRAM, HDMA y doble velocidad.
-  Dibuja correctamente `dmg-acid2` y `cgb-acid2`.
-- **Audio:** 2 pulsos (con barrido), onda y ruido, estéreo a 48 kHz.
-- **Cartuchos:** ROM sola, MBC1, MBC2, MBC3 (con reloj) y MBC5. No soportados: MBC6, MBC7, HuC1/HuC3 y Game Boy Camera.
-- **Modelos** (Ajustes): Game Boy Color (por defecto en cartuchos con color), Game Boy (verde) y Pocket (gris). Ver `variants()`.
-- **Partidas con pila:** la RAM del cartucho se guarda sola en `saves/gb/<juego>/battery.sav` (cada pocos segundos y al salir).
-  Los estados guardados (8 espacios) funcionan igual que en NES/SNES.
-- Pruebas opcionales con ROMs de Blargg: `GB_TEST_ROMS=/ruta cargo test -p gb-core --release`.
-  Captura sin ventana: `cargo run --release -p gb-core --example shot -- juego.gb 120 captura.ppm`.
-- Límites conocidos: tiempos por instrucción (no por acceso a memoria), sin bloqueo de VRAM/OAM, DMA de OAM instantánea, sin ROM de arranque.
-
-## Sin ventana (pruebas)
-```bash
-nintendoverse run juego.nes --frames 600 --screenshot captura.ppm --wav audio.wav --region pal
-nintendoverse run juego.sfc --frames 120 --screenshot captura.ppm
-nintendoverse run juego.gb --frames 120 --screenshot captura.ppm --wav audio.wav
-nintendoverse run juego.sfc --frames 60 --save-state estado.bin      # y luego: --load-state estado.bin
-nintendoverse --version                                              # NintendoVerse 1.8-beta
-```
-
-## Activar una consola nueva
-1. Crear su núcleo (crate) implementando `emu_core::Console` (incluye `variants()` si tiene modelos/regiones).
-2. En `crates/nintendoverse/src/consoles.rs`, completar `core_name` y `factory` de esa consola:
-   pasa de PRÓXIMAMENTE a DISPONIBLE en la ruleta, el panel de información y la biblioteca.
-
-## Pendiente
-Validar la CPU con `nestest`, más mappers (206, 9/10, 5, VRC), audio de expansión del Famicom,
-SRAM de batería en disco (NES y SNES; en Game Boy ya está), y los núcleos de N64, GBA, GameCube, DS y Wii.
+Desarrollado por **ZulaicaMod**  
+Emulador de consolas Nintendo en un solo programa, hecho con Rust.
